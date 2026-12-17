@@ -526,6 +526,14 @@ class ViewLayouts(QtCore.QObject):
             view.alpha_slider.setValue(main.value())
             main.valueChanged.connect(view.alpha_slider.setValue)
             view.alpha_slider.valueChanged.connect(main.setValue)
+            # 断面の位置も元の viewer2d と同じにする (切り替えても同じ断面が出る)
+            for axis, mine in view._sliders.items():
+                theirs = self.viewer2d._sliders.get(axis)
+                if theirs is None:
+                    continue
+                mine.setValue(theirs.value())
+                theirs.valueChanged.connect(mine.setValue)
+                mine.valueChanged.connect(theirs.setValue)
 
         # 3D の横に Axial を置く。3D のビューは親を変えずに、同じ入れ物の中で
         # 横並びのレイアウトへ移す (VTK の描画先を作り直さないため)
@@ -721,17 +729,27 @@ class ViewLayouts(QtCore.QObject):
         if parts["quad"]:
             for view in self.quad:
                 view.refresh()
-        if parts["viewer3d"] and was == LAYOUT_SLICES:
+        if parts["viewer3d"] and was == LAYOUT_SLICES and self._initialized:
             self._render_3d()
         self.actions[name].setChecked(True)
         if save and self.settings is not None:
             self.settings.setValue(SETTINGS_KEY, name)
         self.changed.emit(name)
-        if parts["viewer3d"]:
+        # 3D の初期化 (元コードが show() の後に呼ぶ) より前には描かない。
+        # macOS では表示前に描くと VTK の初期化の順番が崩れる
+        if parts["viewer3d"] and self._initialized:
             self.viewer3d.render()
 
 
 # -- 表示バー ---------------------------------------------------------------
+def _vtk_ready(viewer) -> bool:
+    """元コードが 3D を初期化した後か (それより前に描くと macOS で失敗しうる)。"""
+    try:
+        return bool(viewer.interactor.GetInitialized())
+    except Exception:                                  # noqa: BLE001
+        return False
+
+
 def _find_fit_button(window) -> QtWidgets.QPushButton | None:
     for button in window.findChildren(QtWidgets.QPushButton):
         if button.text() in ("全体", "全体表示"):
@@ -767,14 +785,12 @@ class ViewBar(QtCore.QObject):
         self.style = STYLE_SURFACE
         self.hover: str | None = None
         self.pressed: str | None = None
-        self._swallow = False
+        self._swallowed = 0                   # バーで受け取った押下のボタン (ビット)
         self.rect: tuple[int, int, int, int] | None = None    # 論理ピクセル、左上が 0
         self._signature = None
         self._observers: list[tuple[object, int]] = []
         self._filtered: list[QtWidgets.QWidget] = []
         self._detached = False
-
-        self._build_popovers()
 
         self.renderer = vtk.vtkRenderer()
         self.renderer.InteractiveOff()
@@ -795,6 +811,8 @@ class ViewBar(QtCore.QObject):
             for name in ("show_fixed", "show_moving", "clip_check", "moving_opacity"):
                 getattr(window, name).installEventFilter(self)
                 self._filtered.append(getattr(window, name))
+            # 元コードの部品を小窓へ移すのは最後 (ここより前で失敗しても元の行に残る)
+            self._build_popovers()
         except Exception:
             self.detach()
             raise
@@ -915,7 +933,19 @@ class ViewBar(QtCore.QObject):
         self.style_actions[name].setChecked(True)
         for actor in self._actors().values():
             self._apply_style(actor)
-        self.viewer.render()
+        self.redraw()
+
+    def _sync_style_from_actors(self):
+        if self.__dict__.get("_detached", True):
+            return
+        reps = {actor.GetProperty().GetRepresentation()
+                for actor in self._actors().values()}
+        if len(reps) != 1:
+            return
+        style = {0: STYLE_POINTS, 1: STYLE_WIREFRAME, 2: STYLE_SURFACE}.get(reps.pop())
+        if style is not None and style != self.style:
+            self.style = style
+            self.style_actions[style].setChecked(True)
 
     def _wrap_set_surface(self):
         """元コードがサーフェスを作り直したときも、選んだ表示スタイルで描く。"""
@@ -927,7 +957,7 @@ class ViewBar(QtCore.QObject):
             actor = self._actors().get(role)
             if actor is not None and self.style != STYLE_SURFACE:
                 self._apply_style(actor)
-                viewer.render()
+                self.redraw()
             return result
         viewer.set_surface = set_surface
 
@@ -1003,7 +1033,8 @@ class ViewBar(QtCore.QObject):
     def redraw(self):
         if self.__dict__.get("_detached", True):        # 片付けの後は描かない
             return
-        self.viewer.render()
+        if _vtk_ready(self.viewer):
+            self.viewer.render()
 
     # -- マウス -------------------------------------------------------------
     def hit(self, pos: QtCore.QPoint):
@@ -1047,7 +1078,7 @@ class ViewBar(QtCore.QObject):
             return False
         if t == QtCore.QEvent.MouseMove:
             on_bar, name = self.hit(event.pos())
-            if self.pressed is None and self._swallow:
+            if self.pressed is None and self._swallowed:
                 return True
             if on_bar or self.hover is not None:
                 self._set_hover(name if self.pressed in (None, name) else None)
@@ -1056,16 +1087,19 @@ class ViewBar(QtCore.QObject):
             on_bar, name = self.hit(event.pos())
             if not on_bar:
                 return False
-            self._swallow = True
+            button = int(event.button())
+            if int(event.buttons()) & ~button and not self._swallowed:
+                return False                      # 外で始めた回転などの途中: VTK に任せる
+            self._swallowed |= button
             if event.button() == QtCore.Qt.LeftButton and name is not None:
                 self.pressed = name
                 self.redraw()
             return True
         if t == QtCore.QEvent.MouseButtonRelease:
-            if not self._swallow:
-                return False
-            if event.buttons() == QtCore.Qt.NoButton:
-                self._swallow = False
+            button = int(event.button())
+            if not self._swallowed & button:
+                return False                      # 押したのはバーの外: VTK に渡す
+            self._swallowed &= ~button
             pressed, self.pressed = self.pressed, None
             if pressed is not None and event.button() == QtCore.Qt.LeftButton:
                 _on_bar, name = self.hit(event.pos())
@@ -1073,6 +1107,10 @@ class ViewBar(QtCore.QObject):
                 if name == pressed:
                     self.activate(name)
             return True
+        if t == QtCore.QEvent.KeyPress:
+            # VTK の操作スタイルは W / S キーでも描き方を変えるので、後で読み直す
+            QtCore.QTimer.singleShot(0, self._sync_style_from_actors)
+            return False
         if t == QtCore.QEvent.Leave:
             if self.pressed is None:
                 self._set_hover(None)
@@ -1153,6 +1191,11 @@ def install_view_bar(window) -> ViewBar | None:
     if not all(isinstance(c, QtWidgets.QWidget) for c in controls) \
             or not hasattr(getattr(window, "viewer3d", None), "interactor"):
         log.warning("3D ビューのツールバーが想定と異なるため、表示バーを付けません")
+        return None
+    if getattr(window, "view_cube", None) is None:
+        # ビューキューブが無いと、視点のボタンは元のツールバーにしか無い。
+        # その行を隠すと視点を変えられなくなるので、元のツールバーのままにする
+        log.warning("ビューキューブが無いため、表示バーを付けません")
         return None
     row = _toolbar_row(window)
     if row is None:

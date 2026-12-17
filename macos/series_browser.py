@@ -57,7 +57,9 @@ EYE_W = 18
 SWATCH = 10
 ROW_HEIGHT = 40         # 名前と 2 行目が 1 行ずつのときの高さ
 GHOST_HEIGHT = 24
-MAX_DEPTH = 32          # 壊れた記録で無限に潜らないように
+MAX_DEPTH = 32          # これより深い結合の連なりは根に出す (行は必ずどこかに出す)
+MAX_VISUAL_DEPTH = 6    # 字下げはここまで (狭い一覧で名前や目がはみ出さないように)
+MAX_REMEMBERED = 500    # 畳んだ状態を覚える数の上限
 
 # 色 (mac_style / series_view と同じ)
 TEXT = QtGui.QColor("#d6dbe5")
@@ -189,10 +191,25 @@ def build_tree(entries) -> list:
                 parent[r] = row
                 kids.setdefault(row, []).append(("row", r, src))
 
+    # 深すぎる行は親から外して根に出し、親の下には灰色の参照を残す。
+    # parent は is_ancestor で輪にならないので、根からたどれば全部の行に届く
+    queue = [(row, 0) for row in range(len(entries)) if row not in parent]
+    while queue:
+        row, depth = queue.pop()
+        for i, (kind, value, src) in enumerate(kids.get(row, [])):
+            if kind != "row":
+                continue
+            if depth + 1 > MAX_DEPTH:
+                del parent[value]
+                kids[row][i] = ("ghost", GHOST_ELSEWHERE, src)
+                queue.append((value, 0))
+            else:
+                queue.append((value, depth + 1))
+
     def make(row: int, depth: int, path: frozenset) -> Node:
         node = Node(uid=uids[row], title=str(getattr(entries[row], "title", "")),
                     row=row, depth=depth)
-        if depth >= MAX_DEPTH or row in path:
+        if row in path:
             return node
         for kind, value, src in kids.get(row, []):
             if kind == "row":
@@ -219,7 +236,7 @@ def iter_nodes(nodes):
 # ---------------------------------------------------------------------------
 def row_geometry(rect: QtCore.QRect, depth: int) -> dict:
     """行の中の矢印・目・色見本の位置。描くときもクリックを判定するときも使う。"""
-    left = rect.left() + 4 + depth * INDENT
+    left = rect.left() + 4 + min(depth, MAX_VISUAL_DEPTH) * INDENT
     top = rect.top()
     chevron = QtCore.QRect(left, top + 4, CHEVRON_W, 20)
     eye = QtCore.QRect(chevron.right() + 1, top + 4, EYE_W, 20)
@@ -364,7 +381,7 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
         if node.depth <= 0:
             return
         p.setPen(QtGui.QPen(GUIDE, 1))
-        for d in range(node.depth):
+        for d in range(min(node.depth, MAX_VISUAL_DEPTH)):
             x = rect.left() + 4 + d * INDENT + CHEVRON_W // 2
             p.drawLine(x, rect.top(), x, rect.bottom())
 
@@ -535,6 +552,9 @@ class BrowserTree(QtWidgets.QTreeWidget):
                     item.setExpanded(node.uid not in self._collapsed)
             self._select_row(self.panel.list.currentRow())
             self.verticalScrollBar().setValue(scroll)
+            current = self.currentItem()
+            if current is not None:          # 選んだ行が隠れるなら、そこまでだけ動かす
+                self.scrollToItem(current, QtWidgets.QAbstractItemView.EnsureVisible)
         finally:
             self._syncing = False
         self.viewport().update()
@@ -544,7 +564,9 @@ class BrowserTree(QtWidgets.QTreeWidget):
         item.setData(0, NODE_ROLE, node)
         item.setData(0, ROW_ROLE, -1 if node.row is None else node.row)
         if node.row is None:
-            item.setFlags(QtCore.Qt.ItemIsEnabled)      # 選べない
+            # 選べないうえ、今の行にもならない (なると一覧の選択と食い違い、
+            # 削除などのボタンが前に選んでいた行に効いてしまう)
+            item.setFlags(QtCore.Qt.NoItemFlags)
         else:
             item.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
             self._items[node.row] = item
@@ -559,17 +581,13 @@ class BrowserTree(QtWidgets.QTreeWidget):
             self.setCurrentItem(None)
             self.clearSelection()
             return
-        parent, opened = item.parent(), False
-        while parent is not None:                # 畳まれた中の行を選んだら開いて見せる
+        # 畳まれた中の行を選んだら開いて見せる。ただし覚えている状態は変えない
+        # (セッションを開くときなどに元コードが途中の行を一度選ぶため)
+        parent = item.parent()
+        while parent is not None:
             if not parent.isExpanded():
                 parent.setExpanded(True)
-                node = parent.data(0, NODE_ROLE)
-                if node is not None:
-                    self._collapsed.discard(node.uid)
-                    opened = True
             parent = parent.parent()
-        if opened:
-            self._save_collapsed()
         self.setCurrentItem(item)
         self.scrollToItem(item)
 
@@ -628,8 +646,9 @@ class BrowserTree(QtWidgets.QTreeWidget):
     def _save_collapsed(self):
         if self._settings is None:
             return
-        known = {entry_uid(e) for e in self.panel.entries}
-        self._collapsed &= known
+        # ほかのセッションの行も覚えておく。多くなりすぎたら今の一覧に無いものを捨てる
+        if len(self._collapsed) > MAX_REMEMBERED:
+            self._collapsed &= {entry_uid(e) for e in self.panel.entries}
         self._settings.setValue(COLLAPSED_KEY, sorted(self._collapsed))
 
     # -- マウス ---------------------------------------------------------------------
@@ -740,13 +759,53 @@ class BrowserTree(QtWidgets.QTreeWidget):
 # ---------------------------------------------------------------------------
 # メインウィンドウへの取り付け
 # ---------------------------------------------------------------------------
+def track_preview_surface(window, on_change=None):
+    """3D に実際に置かれたプレビューの面が、どのシリーズのものかを覚える。
+
+    元コードの _preview_entry は面を作り始めるときに変わるので、作るのを中断すると
+    前のシリーズの面が残ったまま別のシリーズを指す。目はこちらを見る。
+    """
+    from app.ui.series_panel import PREVIEW_KEY
+
+    viewer = getattr(window, "viewer3d", None)
+    set_surface = getattr(viewer, "set_surface", None)
+    remove_surface = getattr(viewer, "remove_surface", None)
+    if not callable(set_surface) or not callable(remove_surface):
+        return False
+    window._mac_preview_shown = None
+
+    def wrapped_set(role, *args, **kwargs):
+        result = set_surface(role, *args, **kwargs)
+        if role == PREVIEW_KEY:
+            window._mac_preview_shown = getattr(window, "_preview_entry", None)
+            if on_change is not None:
+                on_change()
+        return result
+
+    def wrapped_remove(role, *args, **kwargs):
+        result = remove_surface(role, *args, **kwargs)
+        if role == PREVIEW_KEY:
+            window._mac_preview_shown = None
+            if on_change is not None:
+                on_change()
+        return result
+
+    # clear() は self.remove_surface を引くので、インスタンスに置けばそれも通る
+    viewer.set_surface = wrapped_set
+    viewer.remove_surface = wrapped_remove
+    return True
+
+
 def make_visibility(window):
     """目のアイコンの状態を元コードの表示切替 (show_fixed / show_moving) から作る。"""
     from app.ui.series_panel import ROLE_FIXED, ROLE_MOVING
 
     def visibility(entry):
         if getattr(window, "preview_mode", False):
-            if entry is getattr(window, "_preview_entry", None):
+            shown = getattr(window, "_mac_preview_shown", None)
+            if not hasattr(window, "_mac_preview_shown"):     # 面を追えないときは元コードの値
+                shown = getattr(window, "_preview_entry", None)
+            if shown is not None and entry is shown:
                 return EYE_ON, None, "プレビューで表示中"
             return EYE_NONE, None, "プレビューでは選んだ 1 件だけを表示する"
         box = {ROLE_FIXED: getattr(window, "show_fixed", None),
@@ -772,6 +831,7 @@ def install_series_browser(window, view) -> bool:
         log.warning("シリーズ一覧が想定と異なるため、ブラウザの木をつなぎません")
         return False
     if all(isinstance(b, QtWidgets.QAbstractButton) for b in boxes):
+        track_preview_surface(window, lambda: tree.viewport().update())
         tree.visibility = make_visibility(window)
         for box in boxes:
             box.toggled.connect(lambda *_: tree.viewport().update())

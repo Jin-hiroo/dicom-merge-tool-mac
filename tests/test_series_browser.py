@@ -201,13 +201,21 @@ def test_collapse_hides_children_and_is_remembered(qapp, settings):
     panel2, view2 = _panel(settings, entries)
     panel2.list.setCurrentRow(0)
     assert view2.tree.visible_rows() == [0, 5, 4, 3]
-    # 畳まれた中の行を選ぶと開いて見せ、開いたことを覚える
+    # 畳まれた中の行を選ぶと開いて見せるが、覚えている状態は変えない
+    # (セッションを開くとき元コードが途中で行 0 などを選んでも、畳んだ記録が消えない)
     panel2.list.setCurrentRow(1)
     assert view2.tree.visible_rows() == [0, 5, 4, 1, 2, 3]
-    assert uid not in (settings.value(sb.COLLAPSED_KEY) or [])
+    assert uid in settings.value(sb.COLLAPSED_KEY)
     panel2.list.setCurrentRow(0)
     panel2.refresh()
-    assert view2.tree.visible_rows() == [0, 5, 4, 1, 2, 3]
+    assert view2.tree.visible_rows() == [0, 5, 4, 3]
+    # ほかの一覧 (別のセッション) で畳み直しても、前の一覧の記録は消えない
+    other = _example()
+    panel3, view3 = _panel(settings, other)
+    view3.tree.item_for_row(4).setExpanded(False)
+    saved = settings.value(sb.COLLAPSED_KEY)
+    assert uid in saved and other[4].meta[sb.UID_KEY] in saved
+    panel3.close()
     for p in (panel, panel2):
         p.close()
 
@@ -347,4 +355,64 @@ def test_merge_records_sources_and_nests_result(qapp, settings):
 
     window._on_merge_done(None)                            # 失敗・取り消しでは何も記録しない
     assert len(panel.entries) == 5
+    panel.close()
+
+
+def test_ghost_row_never_becomes_current(qapp, settings):
+    entries = _example()
+    del entries[0]                                         # CT1 は灰色の「削除済み」に
+    panel, view = _panel(settings, entries)
+    tree = view.tree
+    panel.list.setCurrentRow(1)
+    m1 = tree.item_for_row(2)
+    ghost = next(m1.child(i) for i in range(m1.childCount())
+                 if m1.child(i).data(0, sb.NODE_ROLE).ghost)
+    QtTest.QTest.mouseClick(tree.viewport(), QtCore.Qt.LeftButton,
+                            pos=tree.visualItemRect(ghost).center())
+    assert tree.currentItem() is tree.item_for_row(1)      # 見えている選択と元コードが一致
+    assert panel.list.currentRow() == 1
+    panel.close()
+
+
+def test_deep_merge_chain_keeps_every_row():
+    entries = [SeriesEntry("CT 0", volume=_vol())]
+    for i in range(1, 40):                                  # 最新の結果を Fixed にして結合を繰り返す
+        ct = SeriesEntry(f"CT {i}", volume=_vol())
+        m = SeriesEntry(f"結合結果 #{i}", volume=_vol(), merged=True)
+        assert sb.record_sources(m, [entries[-1], ct])
+        entries += [ct, m]
+    roots = sb.build_tree(entries)
+    rows = sorted(n.row for n in sb.iter_nodes(roots) if n.row is not None)
+    assert rows == list(range(len(entries)))                # 深くても行は全部出る
+    assert max(n.depth for n in sb.iter_nodes(roots)) <= sb.MAX_DEPTH + 1
+    deep = sb.row_geometry(QtCore.QRect(0, 0, 280, 28), 30)
+    assert deep == sb.row_geometry(QtCore.QRect(0, 0, 280, 28), sb.MAX_VISUAL_DEPTH)
+
+
+def test_preview_eye_follows_installed_surface(qapp, settings):
+    a, b = (SeriesEntry(t, volume=_vol()) for t in ("a", "b"))
+    panel, view = _panel(settings, [a, b])
+    window = _FakeWindow(panel)
+
+    class Viewer:
+        def __init__(self):
+            self.roles = set()
+
+        def set_surface(self, role, *args, **kwargs):
+            self.roles.add(role)
+
+        def remove_surface(self, role):
+            self.roles.discard(role)
+
+    window.viewer3d = Viewer()
+    assert sb.install_series_browser(window, view)
+    window.preview_mode = True
+    window._preview_entry = a
+    window.viewer3d.set_surface("preview", None)
+    assert view.tree.eye_state(a)[0] == sb.EYE_ON
+    window._preview_entry = b                              # B を作り始めて中断した (面は A のまま)
+    assert view.tree.eye_state(a)[0] == sb.EYE_ON
+    assert view.tree.eye_state(b)[0] == sb.EYE_NONE
+    window.viewer3d.remove_surface("preview")
+    assert view.tree.eye_state(a)[0] == sb.EYE_NONE
     panel.close()

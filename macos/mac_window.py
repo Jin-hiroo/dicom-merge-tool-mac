@@ -1,7 +1,7 @@
 """macOS アプリ版のメインウィンドウ。元コードの MainWindow を継承して最小限だけ足す。
 
 元コードには手を入れず、launcher.py が ``app.main.MainWindow`` をこのクラスに
-差し替える。足しているのは次の 6 点だけ。
+差し替える。足しているのは次の 8 点だけ。
 
 1. 3D ビュー上のツールバーを折り返せるようにする
    元コードのツールバーは固定幅のボタン・スライダーを 1 行に並べるため最小幅が
@@ -21,6 +21,10 @@
 6. 視点のボタン (前/後/…/全体) の代わりに、3D ビューの右上にビューキューブを置く
    (view_cube.py)。元コードの左下の小さな XYZ 軸は、3D ビューの真ん中に大きく
    描く (center_axes.py)。
+7. 作業の手順タブ (読込 / セグメント / 位置合わせ / 結合・書出し) を最上段に置き、
+   右には選んだ手順の道具だけを出す。左右のパネルは畳める (workflow_steps.py)。
+   3D ビューの背景もパネルと同じ色の系統にする (mac_style.py)
+8. 題名にセッションの名前を出し、未保存の変更があれば印を付ける (window_title.py)
 """
 from __future__ import annotations
 
@@ -33,10 +37,13 @@ from app.ui.main_window import MainWindow
 from center_axes import install_center_axes
 from mac_controls import (clarify_nudge_buttons, clarify_series_buttons, clarify_view_toolbar,
                           trim_labels)
-from mac_style import apply_app_theme, hide_collapsed_frame, mark_primary_buttons
+from mac_style import (apply_app_theme, hide_collapsed_frame, mark_primary_buttons,
+                       match_view_background)
 from series_view import SeriesView
 from updater_ui import install_update_action
 from view_cube import install_view_cube
+from window_title import install_document_title
+from workflow_steps import install_workflow_steps
 
 log = logging.getLogger("head3Dv1")
 
@@ -245,5 +252,8 @@ class MacMainWindow(MainWindow):
         clarify_view_toolbar(self, hide_views=self.view_cube is not None)
         trim_labels(self)
         clarify_nudge_buttons(self)               # trim_labels の後 (短くした名前を使う)
+        match_view_background(self.viewer3d)
+        self.workflow_steps = install_workflow_steps(self)
+        self.document_title = install_document_title(self)
         fit_to_screen(self)
         install_update_action(self)

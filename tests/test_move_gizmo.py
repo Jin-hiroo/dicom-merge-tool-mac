@@ -164,7 +164,9 @@ def _window(qapp):
     window = mac_window.MacMainWindow()
     window.viewer3d.interactor.GetRenderWindow().SetSize(640, 480)
     fixed, moving = _sphere((0, 0, 0), 50), _sphere((0, 0, 30), 45)
-    window.series_panel.by_role = lambda role: SimpleNamespace(loaded=False, role=role)
+    # 本物の一覧の行と同じく名前を持たせる (手順タブや履歴の帯が表示名を読む)
+    window.series_panel.by_role = lambda role: SimpleNamespace(loaded=False, role=role,
+                                                               title=f"{role} series")
     window._meshes = {"fixed": {"poly": fixed}, "moving": {"poly": moving}}
     window.viewer3d.set_surface("fixed", fixed, config.COLOR_FIXED)
     window.viewer3d.set_surface("moving", moving, config.COLOR_MOVING, 0.8)
@@ -176,6 +178,8 @@ def _window(qapp):
     cam.Azimuth(30)
     cam.Elevation(20)
     window.viewer3d.reset_camera()
+    if getattr(window, "workflow_steps", None) is not None:
+        window.workflow_steps.select("align")     # 移動ハンドルは「位置合わせ」の手順でだけ出る
     window.on_transform_changed()
     return window
 
@@ -506,3 +510,39 @@ def test_close_detaches(qapp):
 def test_install_skips_unexpected_panel(qapp):
     window = SimpleNamespace(align_panel=SimpleNamespace(), progress=None)
     assert move_gizmo.install_move_gizmo(window) is None
+
+
+def test_hud_moves_above_the_view_bar(qapp):
+    """左下の重なり誤差が、下の真ん中の表示バーに隠れない (結合後に見つかった重なり)。"""
+    import vtk
+    hud = move_gizmo.MetricHud(vtk.vtkRenderer())
+    hud.set_metric(parse_metric("重なり誤差 平均 15.78 mm / RMS 19.08 mm"))
+    hud.place(True, 1.0)
+    assert hud.points.GetPoint(0)[1] == move_gizmo.HUD_MARGIN      # バーが無ければ左下の角
+    width = hud.size[0]
+    # バーが横に重なる (バーの左端が誤差表示の右端より左): バーの上へ
+    hud.place(True, 1.0, avoid=(width - 20, 400, 300, 34), view_h=446)
+    assert hud.points.GetPoint(0)[1] >= 446 - 400
+    # 重ならない (バーが右にある): 角のまま
+    hud.place(True, 1.0, avoid=(width + 100, 400, 300, 34), view_h=446)
+    assert hud.points.GetPoint(0)[1] == move_gizmo.HUD_MARGIN
+
+
+def test_gizmo_only_on_the_align_step(qapp):
+    """手順タブがあるときは、移動ハンドルを「位置合わせ」の手順でだけ出す。"""
+    window = _window(qapp)
+    steps = window.workflow_steps
+    gizmo = window.move_gizmo
+    if steps is None:
+        pytest.skip("手順タブなし")
+    steps.select("align")
+    qapp.processEvents()
+    assert gizmo.should_show()
+    steps.select("load")
+    qapp.processEvents()
+    assert not gizmo.should_show() and not gizmo.shown
+    assert gizmo.hit(*_arrow_mid(gizmo, "tx")) is None              # 見えないハンドルはつかめない
+    steps.select("align")
+    qapp.processEvents()
+    assert gizmo.shown
+    window.close()

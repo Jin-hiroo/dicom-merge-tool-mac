@@ -741,13 +741,14 @@ class Timeline(QtCore.QObject):
         self._exclude_from_settings = False
         self._export_target = ""        # 書き出しを始めたときの対象 (終わったときに使う)
 
-        bar.marker_clicked.connect(self.activate)
-        bar.clear_requested.connect(self.clear)
-        bar.collapsed_changed.connect(self._save_collapsed)
-        bar.nav["first"].clicked.connect(lambda: self.activate(0))
-        bar.nav["prev"].clicked.connect(lambda: self.activate(self.history.current - 1))
-        bar.nav["next"].clicked.connect(lambda: self.activate(self.history.current + 1))
-        bar.nav["last"].clicked.connect(lambda: self.activate(len(self.history.events) - 1))
+        activate = _guarded(self.activate, "activate")
+        bar.marker_clicked.connect(activate)
+        bar.clear_requested.connect(_guarded(self.clear, "clear"))
+        bar.collapsed_changed.connect(_guarded(self._save_collapsed, "collapsed"))
+        bar.nav["first"].clicked.connect(lambda: activate(0))
+        bar.nav["prev"].clicked.connect(lambda: activate(self.history.current - 1))
+        bar.nav["next"].clicked.connect(lambda: activate(self.history.current + 1))
+        bar.nav["last"].clicked.connect(lambda: activate(len(self.history.events) - 1))
         if settings is not None:
             bar.set_collapsed(str(settings.value(COLLAPSED_SETTING, "false")).lower()
                               in ("true", "1"))
@@ -761,12 +762,12 @@ class Timeline(QtCore.QObject):
 
     def _role_titles(self) -> tuple[str, str]:
         fixed, moving = self._roles()
-        return (fixed.title if fixed else "", moving.title if moving else "")
+        return _title(fixed), _title(moving)
 
     def _pair(self) -> tuple[str, str, str, str]:
         """今の (Fixed 名, Moving 名, Fixed 鍵, Moving 鍵)。"""
         fixed, moving = self._roles()
-        return (fixed.title if fixed else "", moving.title if moving else "",
+        return (_title(fixed), _title(moving),
                 entry_key(fixed) if fixed else "", entry_key(moving) if moving else "")
 
     def _matches_pair(self, event: dict) -> bool:
@@ -806,7 +807,7 @@ class Timeline(QtCore.QObject):
 
     def refresh_soon(self):
         """一覧の変更が済んでから印の状態を描き直す。"""
-        QtCore.QTimer.singleShot(0, self.refresh)
+        QtCore.QTimer.singleShot(0, _guarded(self.refresh, "refresh"))
 
     # -- 記録 -----------------------------------------------------------------
     def on_series_loaded(self, title: str, key: str = ""):
@@ -984,6 +985,25 @@ def _insert_above_progress(window, bar: QtWidgets.QWidget) -> bool:
     return True
 
 
+def _guarded(fn, what: str):
+    """Qt のシグナルから呼ぶ関数を包み、例外をログに出して止める。
+
+    PyQt5 はスロットで起きた例外を受け止めずにアプリごと落とす (qFatal) ので、
+    履歴の帯の不具合で作業中のアプリが落ちないようにする。
+    """
+    def guarded(*args):
+        try:
+            return fn(*args)
+        except Exception:                                      # noqa: BLE001
+            log.exception("履歴の帯の処理に失敗しました (%s)", what)
+            return None
+    return guarded
+
+
+def _title(entry) -> str:
+    return getattr(entry, "title", "") if entry else ""
+
+
 def _wrap(window, name: str, after):
     """window.<name> を包む。元の処理のあとで after(元の戻り値, *引数) を呼ぶ。
 
@@ -1032,7 +1052,7 @@ def install_timeline(window) -> Timeline | None:
     timeline = Timeline(window, bar, settings=settings)
 
     # 位置合わせ (ユーザーの操作でだけ出るシグナル)
-    align.transform_changed.connect(timeline.on_transform_changed)
+    align.transform_changed.connect(_guarded(timeline.on_transform_changed, "transform"))
     # 一覧が変わったら「戻せる / 戻せない」を描き直す
     panel = window.series_panel
     for sig in ("roles_changed", "remove_requested"):

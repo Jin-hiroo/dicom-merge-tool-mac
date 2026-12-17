@@ -272,6 +272,9 @@ class MacMainWindow(MainWindow):
         clarify_nudge_buttons(self)               # trim_labels の後 (短くした名前を使う)
         match_view_background(self.viewer3d)
         self.workflow_steps = install_workflow_steps(self)
+        if self.workflow_steps is not None and self.move_gizmo is not None:
+            # 移動ハンドルは「位置合わせ」の手順でだけ出すので、手順が変わったら描き直す
+            self.workflow_steps.step_changed.connect(lambda _key: self.viewer3d.render())
         self.document_title = install_document_title(self)
         self.timeline = install_timeline(self)
         fit_to_screen(self)

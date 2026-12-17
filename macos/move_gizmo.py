@@ -1247,7 +1247,8 @@ def install_drag_settling(window, gizmo: MoveGizmo):
     ほかの機能が _collect_settings などを包み終えてから呼ぶ (いちばん外側に置く)。
     - 保存 (明示保存・自動保存・環境設定): 中身を集める前に今の値で決める。決めた値が
       履歴に入り、題名の未保存の印も保存の開始より前に付くので、保存後に正しく消える
-    - 復元: 前のセッションのドラッグが新しいセッションに記録されないよう、取り消す
+    - 復元: 前のセッションのドラッグが新しいセッションに記録されないよう、取り消す。
+      復元に失敗したとき・取り消したとき (結果が空) は今のセッションのままなので触らない
     """
     collect = window._collect_settings
     loaded = window._on_session_loaded
@@ -1256,9 +1257,10 @@ def install_drag_settling(window, gizmo: MoveGizmo):
         gizmo.settle(commit=True)
         return collect(*args, **kwargs)
 
-    def on_session_loaded(*args, **kwargs):
-        gizmo.settle(commit=False)
-        return loaded(*args, **kwargs)
+    def on_session_loaded(data, *args, **kwargs):
+        if data:                                   # 元コードも空の結果では何もしない
+            gizmo.settle(commit=False)
+        return loaded(data, *args, **kwargs)
 
     window._collect_settings = collect_settings
     window._on_session_loaded = on_session_loaded

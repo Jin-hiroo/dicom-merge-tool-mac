@@ -727,10 +727,17 @@ def test_restore_mid_drag_cancels_the_drag(qapp):
     if timeline is None:
         pytest.skip("履歴の帯なし")
     timeline.clear()
-    count = len(timeline.history.events)
     gizmo = _drag_tx_partway(window)
-    window._on_session_loaded({})                 # 空の結果: 元コードは何もしない
+    moved = window.align_panel.transform.values()["tx"]
+
+    # 復元に失敗・取り消し (結果が空): 今のセッションのままなので、ドラッグも続ける
+    window._on_session_loaded(None)
+    assert gizmo.drag is not None
+    assert window.align_panel.transform.values()["tx"] == moved
+
+    # 復元できた: 前のセッションのドラッグを取り消してから、元コードが入れ替える
+    window._on_session_loaded({"settings": {}, "entries": []})
     assert gizmo.drag is None
     assert window.align_panel.transform.values()["tx"] == 0.0
-    assert len(timeline.history.events) == count
+    assert all(e["kind"] != "align" for e in timeline.history.events)
     window.close()

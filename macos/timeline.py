@@ -807,8 +807,11 @@ def resolve_legacy_merges(history: History, entries) -> None:
     found = {id(ev): [r for r in rows if _legacy_merge_matches(ev, r)] for ev in legacy}
     for event in legacy:
         rows_for = found[id(event)]
+        # 行は値ではなく同じ物かで比べる (SeriesEntry の == はボリュームの配列まで比べて
+        # 例外になる)
         if len(rows_for) == 1 and sum(
-                1 for other in legacy if rows_for[0] in found[id(other)]) == 1:
+                1 for other in legacy
+                if any(r is rows_for[0] for r in found[id(other)])) == 1:
             event["key"] = entry_key(rows_for[0])
         else:
             event["key"] = KEY_NONE
@@ -932,8 +935,8 @@ class Timeline(QtCore.QObject):
         self.session_changed.emit()
 
     def on_transform_changed(self):
-        if self._applying:
-            return
+        if self._applying or _gizmo_live(self.window):
+            return                          # 移動ハンドルのドラッグ途中 (離したときに 1 回記録する)
         fixed, moving, fk, mk = self._pair()
         if not moving:
             return
@@ -965,8 +968,16 @@ class Timeline(QtCore.QObject):
     def on_session_loaded(self, data: dict):
         """復元した。保存されていた履歴に入れ替える (利用者の変更ではないので知らせない)。"""
         settings = data.get("settings") or {}
-        self.history = History.from_dict(settings.get(SETTINGS_KEY))
-        resolve_legacy_merges(self.history, self.window.series_panel.entries)
+        history = History.from_dict(settings.get(SETTINGS_KEY))
+        try:
+            resolve_legacy_merges(history, self.window.series_panel.entries)
+        except Exception:                              # noqa: BLE001
+            # 確かめられない古い結合の印は「戻せない」にして、復元そのものは続ける
+            log.exception("timeline: could not match old merge markers")
+            for event in history.events:
+                if event["kind"] == KIND_MERGE and not event.get("key"):
+                    event["key"] = KEY_NONE
+        self.history = history
         self.history.add_restore(data.get("saved_at", ""), data.get("folder", ""))
         self.refresh()
 
@@ -1125,6 +1136,12 @@ def _guarded(fn, what: str):
     return guarded
 
 
+def _gizmo_live(window) -> bool:
+    """移動ハンドルがドラッグ途中の値を流している最中か。"""
+    gizmo = getattr(window, "move_gizmo", None)
+    return bool(getattr(gizmo, "live_update", False))
+
+
 def _title(entry) -> str:
     return getattr(entry, "title", "") if entry else ""
 
@@ -1178,6 +1195,10 @@ def install_timeline(window) -> Timeline | None:
 
     # 位置合わせ (ユーザーの操作でだけ出るシグナル)
     align.transform_changed.connect(_guarded(timeline.on_transform_changed, "transform"))
+    gizmo = getattr(window, "move_gizmo", None)
+    if gizmo is not None and hasattr(gizmo, "commit_listeners"):
+        # 移動ハンドルのドラッグは離したときに 1 回だけ記録する (途中の値と取り消しは記録しない)
+        gizmo.commit_listeners.append(_guarded(timeline.on_transform_changed, "gizmo commit"))
     # 一覧が変わったら「戻せる / 戻せない」を描き直す
     panel = window.series_panel
     for sig in ("roles_changed", "remove_requested"):

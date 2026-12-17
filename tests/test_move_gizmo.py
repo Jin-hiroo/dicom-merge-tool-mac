@@ -633,3 +633,44 @@ def test_measure_cancels_drag_even_after_controls_were_disabled(qapp):
     assert len(panel.undo_stack._undo) == 0
     assert not panel.undo_btn.isEnabled() and not panel.redo_btn.isEnabled()
     window.close()
+
+
+def test_only_a_committed_drag_is_recorded(qapp):
+    """ドラッグ途中の値は履歴の帯と題名の印に記録しない。離して決まったら 1 回だけ記録し、
+    取り消したドラッグ (計測を始めたとき) は何も残さない。"""
+    window = _window(qapp)
+    panel = window.align_panel
+    timeline = getattr(window, "timeline", None)
+    if timeline is None:
+        pytest.skip("履歴の帯なし")
+    timeline.clear()
+    count = len(timeline.history.events)
+    window.setWindowModified(False)
+
+    # 取り消し: 動かしてから計測を始める
+    gizmo, start, direction = _start_tx_drag(window)
+    _send(window, "MouseMoveEvent", *(start + direction * 40))
+    gizmo._apply_pending()
+    assert panel.transform.values()["tx"] != 0.0
+    gizmo.cancel_drag()
+    assert panel.transform.values()["tx"] == 0.0
+    assert len(timeline.history.events) == count
+    assert not window.isWindowModified()
+
+    # 離して決まった: 1 回だけ
+    gizmo, start, direction = _start_tx_drag(window)
+    for k in range(1, 4):
+        _send(window, "MouseMoveEvent", *(start + direction * 15 * k))
+        gizmo._apply_pending()
+    assert len(timeline.history.events) == count      # 途中は記録しない
+    _send(window, "LeftButtonReleaseEvent", *(start + direction * 45))
+    assert panel.transform.values()["tx"] != 0.0
+    assert len(timeline.history.events) == count + 1
+    assert timeline.history.events[-1]["kind"] == "align"
+    assert window.isWindowModified()
+
+    # 元に戻すは今までどおり記録される
+    before = len(timeline.history.events)
+    panel.undo()
+    assert len(timeline.history.events) >= before
+    window.close()

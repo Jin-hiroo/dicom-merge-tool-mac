@@ -108,7 +108,12 @@ class DocumentTitle:
         for panel_name, signal_name in CHANGING_SIGNALS:
             signal = getattr(getattr(window, panel_name, None), signal_name, None)
             if signal is not None:
-                signal.connect(self.mark_modified)
+                signal.connect(self._on_changing_signal)
+        # 移動ハンドルのドラッグは、途中ではなく離して値が決まったときに 1 回だけ印を付ける
+        # (取り消したドラッグで印が付かないように)
+        gizmo = getattr(window, "move_gizmo", None)
+        if gizmo is not None and hasattr(gizmo, "commit_listeners"):
+            gizmo.commit_listeners.append(self.mark_modified)
         for panel_name, widget_name in SETTINGS_WIDGETS:
             widget = getattr(getattr(window, panel_name, None), widget_name, None)
             signal = _change_signal(widget) if widget is not None else None
@@ -134,6 +139,12 @@ class DocumentTitle:
     def mark_modified(self, *_):
         self.revision += 1
         self.window.setWindowModified(True)
+
+    def _on_changing_signal(self, *_):
+        gizmo = getattr(self.window, "move_gizmo", None)
+        if getattr(gizmo, "live_update", False):
+            return                       # ドラッグ途中の値 (離したときに印を付ける)
+        self.mark_modified()
 
     def _on_setting_changed(self, *_):
         if not self._applying:

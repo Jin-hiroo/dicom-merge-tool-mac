@@ -674,3 +674,29 @@ def test_changes_during_a_running_save_stay_unsaved(titled_window, tmp_path, mon
     w._on_session_saved(info)
     assert w.isWindowModified()
     assert w.windowTitle().startswith("case01")
+
+
+def test_legacy_merge_matching_compares_rows_by_identity(monkeypatch):
+    """古い結合の印の突き合わせで、行を値で比べない (SeriesEntry の == はボリュームの配列を
+    比べて例外になる)。印ごとに別の行が 1 つずつ当てはまれば、それぞれに付ける。"""
+    class Row:
+        merged = True
+
+        def __init__(self, uid):
+            self.title = "結合結果 #2"
+            self.meta = {"mac_uid": uid}
+
+        def __eq__(self, other):
+            raise ValueError("The truth value of an array is ambiguous")
+
+        __hash__ = object.__hash__
+
+    first, second = Row("a"), Row("b")
+    owner = {"one": first, "two": second}
+    monkeypatch.setattr(tl, "_legacy_merge_matches",
+                        lambda event, entry: owner[event["which"]] is entry)
+    h = tl.History()
+    h.events = [{"kind": tl.KIND_MERGE, "title": "結合結果 #2", "which": "one"},
+                {"kind": tl.KIND_MERGE, "title": "結合結果 #2", "which": "two"}]
+    tl.resolve_legacy_merges(h, [first, second])
+    assert [e["key"] for e in h.events] == [tl.entry_key(first), tl.entry_key(second)]

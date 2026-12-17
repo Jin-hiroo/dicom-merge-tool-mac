@@ -819,11 +819,87 @@ def make_visibility(window):
     return visibility
 
 
+# 元コードが Moving の微調整に使う矢印キー (MainWindow._install_shortcuts)
+NAV_KEYS = frozenset((QtCore.Qt.Key_Left, QtCore.Qt.Key_Right, QtCore.Qt.Key_Up,
+                      QtCore.Qt.Key_Down, QtCore.Qt.Key_PageUp, QtCore.Qt.Key_PageDown))
+# これらにフォーカスがあるときは、矢印キーをその部品自身の操作 (行の移動、カーソル、
+# 数値の増減) に使う
+NAV_WIDGETS = (QtWidgets.QAbstractItemView, QtWidgets.QLineEdit, QtWidgets.QTextEdit,
+               QtWidgets.QPlainTextEdit, QtWidgets.QAbstractSpinBox)
+
+
+def is_nav_key(event) -> bool:
+    """元コードの微調整のショートカットに当たるキー (修飾なしか Shift だけ) か。"""
+    if event.key() not in NAV_KEYS:
+        return False
+    # macOS では矢印キーに KeypadModifier が付くので外して比べる
+    mods = int(event.modifiers()) & ~int(QtCore.Qt.KeypadModifier)
+    return mods in (int(QtCore.Qt.NoModifier), int(QtCore.Qt.ShiftModifier))
+
+
+class NavKeyGuard(QtCore.QObject):
+    """一覧や入力欄にフォーカスがあるとき、矢印キーをその部品に渡す。
+
+    元コードは矢印キー / PageUp / PageDown (と Shift 付き) を、アプリ全体で効く
+    QShortcut (ApplicationShortcut) にして Moving を動かしている。そのままでは
+    ブラウザの木で上下キーを押しても行は動かず、どの手順でも Moving が 1 mm ずれる。
+
+    Qt はショートカットを発動する前に、フォーカスのある部品へ ShortcutOverride を
+    送り、部品がそれを受け取る (accept) とショートカットを発動せずにキーを部品へ渡す。
+    そこで、フォーカスが一覧・入力欄 (NAV_WIDGETS) にある間だけ、その部品に
+    フィルタを付けて矢印キーの ShortcutOverride を受け取る。元コードの QShortcut は
+    触らないので、3D ビューやボタンにフォーカスがあるときは今までどおり微調整できる。
+    フィルタはフォーカスのある 1 つの部品にしか付けない (アプリ全体のフィルタは
+    すべてのイベントで Python が呼ばれて重いため)。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._watched: QtWidgets.QWidget | None = None
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.focusChanged.connect(self._on_focus)
+            self._on_focus(None, app.focusWidget())
+
+    @property
+    def watched(self):
+        return self._watched
+
+    def _on_focus(self, _old, new):
+        if new is self._watched:
+            return
+        if self._watched is not None:
+            try:
+                self._watched.removeEventFilter(self)
+            except RuntimeError:                       # 部品がもう消えていた
+                pass
+        self._watched = None
+        if isinstance(new, NAV_WIDGETS):
+            new.installEventFilter(self)
+            self._watched = new
+
+    def eventFilter(self, obj, event):                 # noqa: N802
+        if event.type() == QtCore.QEvent.ShortcutOverride and obj is self._watched \
+                and is_nav_key(event):
+            event.accept()                 # ショートカットにせず、キーとして部品に届ける
+            return True
+        return False
+
+
+def install_nav_key_guard(window) -> NavKeyGuard:
+    parent = window if isinstance(window, QtCore.QObject) else None
+    guard = NavKeyGuard(parent)
+    window.nav_key_guard = guard
+    return guard
+
+
 def install_series_browser(window, view) -> bool:
     """目のアイコンと結合の元の記録を、メインウィンドウにつなぐ。
 
     view は SeriesView (木 view.tree を持つ)。元コードが想定と違えば何もしない。
+    ブラウザの木 (と一覧・入力欄) で矢印キーが元コードの微調整に取られないようにもする。
     """
+    install_nav_key_guard(window)
     panel = getattr(window, "series_panel", None)
     tree = getattr(view, "tree", None)
     boxes = [getattr(window, n, None) for n in ("show_fixed", "show_moving")]

@@ -392,3 +392,72 @@ def test_late_failure_leaves_controls_in_toolbar(qapp, monkeypatch):
     for name in ("clip_check", "clip_slider", "moving_opacity"):
         assert row.isAncestorOf(getattr(window, name))
     window.close()
+
+
+def test_place_bar_avoids_cube_and_measure_buttons():
+    """キューブの下の計測・名前付きビューのボタンにも重ねない (低いビューで重なっていた)。"""
+    import measure
+    w = bar_width()
+
+    def overlaps(a, b):
+        return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] \
+            and b[1] < a[1] + a[3]
+
+    for view_w, view_h in ((320, 168), (480, 168), (560, 200), (800, 600), (420, 140)):
+        cube = (view_w - 6 - 112, 6, 112, 112)
+        buttons = measure.button_rect(view_w, view_h)
+        rect = place_bar(view_w, view_h, w, BAR_H, avoid=[cube, buttons])
+        if rect is not None:
+            assert not overlaps(rect, cube) and not overlaps(rect, buttons), (view_w, view_h)
+    # 320 x 168: 真ん中ではボタンに重なり、左へずらすと収まらないので出さない
+    assert place_bar(320, 168, w, BAR_H,
+                     avoid=[(202, 6, 112, 112), measure.button_rect(320, 168)]) is None
+    # 収まるなら左へずらして出す
+    rect = place_bar(480, 168, w, BAR_H,
+                     avoid=[(362, 6, 112, 112), measure.button_rect(480, 168)])
+    assert rect is not None and rect[0] + rect[2] <= measure.button_rect(480, 168)[0]
+
+
+def _resize_view(window, w, h):
+    window.viewer3d.interactor.resize(w, h)
+    window.viewer3d.interactor.GetRenderWindow().SetSize(w, h)
+
+
+@needs_screen
+def test_short_view_bar_leaves_measure_buttons_clickable(qapp):
+    """320 x 168 の 3D ビューで、バーが定規とカメラのボタンを覆って押下を取らない。"""
+    window = _window()
+    bar, tool = window.view_bar, window.measure.tool3d
+    _resize_view(window, 320, 168)
+    bar._sync()
+    x, y, bw, bh = tool.button_rect(320, 168)
+    for cx in (x + 4, x + bw - 4):                    # 定規 (左) とカメラ (右) のボタン
+        pos = QtCore.QPointF(cx, y + bh / 2)
+        press = QtGui.QMouseEvent(QtCore.QEvent.MouseButtonPress, pos, QtCore.Qt.LeftButton,
+                                  QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+        assert bar.hit(pos.toPoint()) == (False, None)
+        assert bar.eventFilter(bar.interactor, press) is False      # VTK (計測) に渡す
+    window.close()
+
+
+@needs_screen
+def test_hidden_bar_does_not_block_gizmo_handles(qapp):
+    """置けずに隠したバーのレンダラーは描かず、移動ハンドルをふさがない。"""
+    window = _window()
+    bar, gizmo = window.view_bar, window.move_gizmo
+    if gizmo is None:
+        pytest.skip("移動ハンドルなし")
+    bar._sync()
+    assert bar.rect is not None and bar.renderer.GetDraw()
+    x, y, w, h = bar.rect
+    point = (x + w // 2, 600 - (y + h // 2))            # バーの真ん中 (VTK の向き、下が 0)
+    assert gizmo._covered(*point)                     # 出ているバーの上ではつかまない
+    window.viewer3d.interactor.resize(150, 600)       # バーが入らない幅
+    bar._sync()
+    assert bar.rect is None and not bar.actor.GetVisibility()
+    assert not bar.renderer.GetDraw()
+    assert not gizmo._covered(*point)                 # 前の場所はもうふさがない
+    window.viewer3d.interactor.resize(800, 600)       # 広げればまた出る
+    bar._sync()
+    assert bar.rect is not None and bar.renderer.GetDraw() and gizmo._covered(*point)
+    window.close()

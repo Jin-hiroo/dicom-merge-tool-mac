@@ -104,7 +104,7 @@ def test_settings_bool(value, expected):
 
 def test_no_em_dash_in_ui_strings():
     text = (ROOT / "macos" / "workflow_steps.py").read_text(encoding="utf-8")
-    assert "—" not in text and "―" not in text
+    assert "\u2014" not in text and "\u2015" not in text
 
 
 # -- 画面 ---------------------------------------------------------------------

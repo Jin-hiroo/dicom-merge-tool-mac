@@ -1015,6 +1015,10 @@ class Measure2D(QtCore.QObject):
             self.overlays[key].show()
             canvas.installEventFilter(self)
             canvas.set_image = self._wrap_set_image(ref, key, canvas.set_image)
+            # キャンバス (や重ねた部品) が先に消えたら、もう触らないよう外す
+            for obj in (canvas, self.overlays[key]):
+                obj.destroyed.connect(lambda *_, k=key: (ref() is not None
+                                                         and ref()._forget(k)))
             if self.active:
                 canvas.setMouseTracking(True)
                 canvas.setCursor(QtCore.Qt.CrossCursor)
@@ -1072,6 +1076,19 @@ class Measure2D(QtCore.QObject):
         self.canvases, self.sliders, self.axes, self.viewers = {}, {}, {}, {}
         self.overlays, self.geometry = {}, {}
         self.on_change = None
+
+    def _forget(self, key):
+        """消えたキャンバスを外す (Qt が部品を消したとき)。"""
+        overlay = self.overlays.pop(key, None)
+        for table in (self.canvases, self.sliders, self.axes, self.viewers, self.geometry):
+            table.pop(key, None)
+        if self.cursor_at is not None and self.cursor_at[0] == key:
+            self.cursor_at = None
+        if overlay is not None:
+            try:
+                overlay.hide()
+            except RuntimeError:                       # 重ねた部品も消えている
+                pass
 
     @staticmethod
     def _wrap_set_image(ref, key, original):
@@ -1419,10 +1436,11 @@ class MeasureController(QtCore.QObject):
             self._store_views()
 
     def close(self):
-        self.action.setChecked(False)
-        self.tool3d.detach()
+        # 2D は先に外す (計測を止めるときに、もう消えた断面に触らないように)
         if self.tool2d is not None:
             self.tool2d.detach()
+        self.action.setChecked(False)
+        self.tool3d.detach()
 
 
 def install_measure(window) -> MeasureController | None:

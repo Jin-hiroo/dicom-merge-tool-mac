@@ -36,6 +36,11 @@ existing rule for slice changes (hidden on another slice, shown again when you c
 turning measuring off and 計測を消す clear them on all canvases. A volume change clears them, as
 before.
 
+Codex review: one P3, fixed. If one Quad slice is destroyed before the window closes, a repaint
+or the close sequence touched its deleted overlay (a `RuntimeError` in a Qt callback aborts the
+app). Now each canvas and overlay's `destroyed` signal unregisters that key (`_forget`), and
+`MeasureController.close()` detaches the 2D tool before unchecking the action.
+
 ## Tests
 
 tests/test_measure.py (all fail without the fix):
@@ -46,6 +51,8 @@ tests/test_measure.py (all fail without the fix):
   viewer2d Axial tab after switching to 3D + 断面; 計測を消す clears a Quad pending point.
 - `test_quad_volume_change_clears_and_waits_for_new_image`: a volume change while Quad is hidden
   makes the stale Quad image unmeasurable until Quad redraws it.
+- `test_destroyed_quad_slice_is_forgotten`: deleting one Quad slice, then clicking another and
+  closing, does not touch the deleted widgets.
 - `test_close_detaches_from_quad_canvases`: after closing, clicks, resizes and `clear()` on the
   Quad canvases no longer touch the tool.
 
@@ -54,4 +61,6 @@ Full suite: all pass except the 2 known Windows failures in tests/test_updater.p
 
 ## Open items
 
-- None known.
+- `test_named_views_fly_persist_and_session` failed once in a combined run and passed on reruns.
+  The likely cause is parallel workers on this machine sharing the QSettings scope
+  `test-measure`. It is not related to this change.

@@ -757,3 +757,25 @@ def test_close_detaches_from_quad_canvases(qapp, scope):
     window.viewer2d.clear()
     assert tool.measurements == [] and tool.pending is None
     _close(window)
+
+
+def test_destroyed_quad_slice_is_forgotten(qapp, scope):
+    """4 分割の断面が先に消えても、ほかのキャンバスの操作や閉じるときに落ちない。"""
+    from PyQt5 import sip
+    from PyQt5.QtTest import QTest
+    window, layouts = _quad_window(qapp)
+    m = window.measure
+    tool = m.tool2d
+    m.action.setChecked(True)
+    view = next(v for v in layouts.quad if ("quad", 2) in tool.canvases
+                and v._canvases.get(2) is tool.canvases[("quad", 2)])
+    sip.delete(view)
+    assert ("quad", 2) not in tool.canvases and ("quad", 2) not in tool.overlays
+    # 残った断面のクリックは、すべての重ねた部品を描き直す
+    canvas = _quad_canvas(layouts, 1)
+    QTest.mouseClick(canvas, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                     tool.image_rect(canvas).center().toPoint())
+    assert tool.pending is not None
+    window.close()
+    assert tool.canvases == {}
+    _close(window)

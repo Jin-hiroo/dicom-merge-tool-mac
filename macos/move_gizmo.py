@@ -448,7 +448,8 @@ class MetricHud:
         self.metric = metric
         return True
 
-    def place(self, visible: bool, ratio: float):
+    def place(self, visible: bool, ratio: float, avoid=None, view_h: int = 0):
+        """avoid は下の表示バーの四角 (論理ピクセル、左上が 0)。重なるならその上に出す。"""
         if not visible or self.metric is None:
             self.actor.VisibilityOff()
             return
@@ -462,6 +463,10 @@ class MetricHud:
             self.size = (image.width(), image.height())
         x0 = y0 = round(HUD_MARGIN * ratio)
         w, h = self.size
+        if avoid is not None and view_h > 0:
+            bx, by, _bw, _bh = avoid
+            if x0 + w > bx * ratio:                 # 横に重なる: バーの上の余白まで上げる
+                y0 = round((view_h - by + HUD_MARGIN / 2) * ratio)
         for i, (x, y) in enumerate(((x0, y0), (x0 + w, y0), (x0 + w, y0 + h), (x0, y0 + h))):
             self.points.SetPoint(i, x, y, 0)
         self.points.Modified()
@@ -643,6 +648,9 @@ class MoveGizmo:
     def should_show(self) -> bool:
         if not self.enabled or getattr(self.window, "preview_mode", False):
             return False
+        steps = getattr(self.window, "workflow_steps", None)
+        if steps is not None and getattr(steps, "current", "align") != "align":
+            return False                   # 手順タブがあるときは「位置合わせ」でだけ出す
         actor = self._moving_actor()
         if actor is None or not actor.GetVisibility():
             return False
@@ -675,7 +683,9 @@ class MoveGizmo:
     # -- 描画のたびに -------------------------------------------------------
     def _sync(self, *_):
         ratio = self._pixel_ratio()
-        self.hud.place(not getattr(self.window, "preview_mode", False), ratio)
+        bar = getattr(self.window, "view_bar", None)
+        self.hud.place(not getattr(self.window, "preview_mode", False), ratio,
+                       avoid=getattr(bar, "rect", None), view_h=self.viewer.interactor.height())
         shown = self.should_show()
         if shown:
             shown = self._place(ratio)
@@ -815,6 +825,8 @@ class MoveGizmo:
             ren = renderers.GetNextItem()
             if ren is None or ren is self.renderer or ren is self.viewer.renderer:
                 continue
+            if tuple(ren.GetViewport()) == (0.0, 0.0, 1.0, 1.0):
+                continue                   # 画面全体の重ね描き (計測の線など) は部品ではない
             if ren.GetLayer() > self.renderer.GetLayer() and ren.GetDraw() \
                     and ren.IsInViewport(int(x), int(y)):
                 return True

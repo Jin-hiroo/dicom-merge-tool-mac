@@ -19,7 +19,8 @@ macOS アプリ向けに差し替えてから ``app.main.main()`` を呼ぶ。
 3. メインウィンドウ
    ``app.main`` が作るウィンドウを ``mac_window.MacMainWindow`` (元の MainWindow の
    サブクラス) に替える。小さい画面でもはみ出さないようにし、アプリメニューに
-   「アップデートを確認…」を足す。
+   「アップデートを確認…」を足し、macOS 標準のスタイルが描く白い部品を
+   暗い配色に揃える (mac_style.py)。
 
 ``--self-test`` / ``--self-test-update`` はビルドしたバンドルの検証用 (build.sh / CI から呼ぶ)。
 """
@@ -181,6 +182,7 @@ def _gui_self_test():
 
     from app import config
     from app.ui.main_window import DARK_QSS
+    from mac_style import THEME_PROPERTY
     from mac_window import FlowLayout, MacMainWindow
 
     QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_ShareOpenGLContexts, True)
@@ -206,6 +208,9 @@ def _gui_self_test():
            and frame.height() <= avail.height(),
            f"ウィンドウが画面に収まる ({frame.width()}x{frame.height()} / "
            f"画面 {avail.width()}x{avail.height()})")
+    _check(str(qapp.property(THEME_PROPERTY)).lower() == "fusion"
+           and window.merge_panel.merge_btn.property("primary") is True,
+           "暗い配色の仕上げ (Fusion・強調ボタン) が効いている")
     titles = [a.text() for m in window.menuBar().findChildren(QtWidgets.QMenu)
               for a in m.actions()]
     _check("アップデートを確認…" in titles and "head3Dv1 について" in titles,

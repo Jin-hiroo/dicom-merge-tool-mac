@@ -228,6 +228,8 @@ def test_late_install_failure_is_rolled_back(qapp, monkeypatch):
     monkeypatch.setattr(mac_window, "install_center_axes", lambda _viewer: None)
     # 下の表示バーも描画先を足すので外す
     monkeypatch.setattr(mac_window, "install_view_bar", lambda _window: None)
+    # 移動ハンドルも重ね描き用のレンダラーを足すので外す
+    monkeypatch.setattr(mac_window, "install_move_gizmo", lambda _window: None)
     window = mac_window.MacMainWindow()
     assert window.view_cube is None
     viewer = window.viewer3d

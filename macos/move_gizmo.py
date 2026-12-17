@@ -88,6 +88,11 @@ _METRIC_RE = re.compile(r"平均\s*([-\d.]+)\s*mm\s*/\s*RMS\s*([-\d.]+)\s*mm")
 # ---------------------------------------------------------------------------
 # 計算 (VTK と Qt を使わない部分。テストしやすいように関数にしておく)
 # ---------------------------------------------------------------------------
+def _same(a: dict, b: dict) -> bool:
+    """変換の値 2 つが (ほぼ) 同じか。"""
+    return a.keys() == b.keys() and all(abs(float(a[k]) - float(b[k])) < 1e-9 for k in a)
+
+
 def unit(v) -> np.ndarray:
     v = np.asarray(v, float)
     n = np.linalg.norm(v)
@@ -638,6 +643,8 @@ class MoveGizmo:
     def set_enabled(self, enabled: bool):
         self.enabled = bool(enabled)
         if not self.enabled:
+            if self.drag is not None:
+                self._end()                # 隠すときはドラッグもそこで終える
             self._set_hover(None, render=False)
         self.viewer.render()
 
@@ -754,8 +761,32 @@ class MoveGizmo:
             return np.column_stack([x, y])
         return project
 
+    def _view_matrix(self):
+        """いまのカメラの (合成した投影行列, 幅, 高さ, ビューポート)。"""
+        ren = self.viewer.renderer
+        cam = ren.GetActiveCamera()
+        m = cam.GetCompositeProjectionTransformMatrix(ren.GetTiledAspectRatio(), -1, 1)
+        mat = np.array([[m.GetElement(i, j) for j in range(4)] for i in range(4)])
+        w, h = self.render_window.GetSize()
+        return mat, float(w), float(h), tuple(ren.GetViewport())
+
     def _ray(self, x: float, y: float):
-        """表示座標の点を通る視線 (起点, 向き)。"""
+        """表示座標の点を通る視線 (起点, 向き)。
+
+        ドラッグ中は動かし始めのカメラで求める (途中でカメラが動いても、
+        マウスを動かしていないのに Moving が動いたりしないように)。
+        """
+        frozen = self.drag.get("view") if self.drag is not None else None
+        if frozen is not None:
+            mat, w, h, (vx0, vy0, vx1, vy1) = frozen
+            nx = (float(x) - vx0 * w) / max(1e-9, (vx1 - vx0) * w) * 2 - 1
+            ny = (float(y) - vy0 * h) / max(1e-9, (vy1 - vy0) * h) * 2 - 1
+            inv = np.linalg.inv(mat)
+            pts = []
+            for z in (-1.0, 1.0):
+                p = inv @ np.array([nx, ny, z, 1.0])
+                pts.append(p[:3] / (p[3] if abs(p[3]) > 1e-12 else 1.0))
+            return pts[0], unit(pts[1] - pts[0])
         ren = self.viewer.renderer
         pts = []
         for z in (0.0, 1.0):
@@ -838,12 +869,26 @@ class MoveGizmo:
         if key is None:
             return                                     # 元の回転・移動とビューキューブへ
         self._abort("LeftButtonPressEvent")
+        cube = getattr(self.window, "view_cube", None)
+        if cube is not None and hasattr(cube, "cancel"):
+            cube.cancel()                  # 回している途中のビューキューブを止める
         self._begin(key, x, y)
+
+    def _left_button_held(self) -> bool:
+        try:
+            buttons = QtWidgets.QApplication.mouseButtons()
+        except Exception:                              # noqa: BLE001
+            return True
+        return bool(buttons & QtCore.Qt.LeftButton)
 
     def _on_move(self, *_):
         x, y = self._event_position()
         if self.drag is not None:
             self._abort("MouseMoveEvent")
+            if not self._left_button_held() or not self.can_drag():
+                # 離したことが届かなかった (別のウィンドウで離した等): ここで終える
+                self._end(apply_last=False)
+                return
             self._drag_to(x, y)
             return
         if self._style_busy():
@@ -870,8 +915,9 @@ class MoveGizmo:
         values = t.values()
         anchor = np.array(self._anchor, float)
         origin, direction = self._ray(x, y)
-        drag = {"key": key, "start": values, "anchor": anchor, "pushed": False,
-                "mouse": np.array([x, y]), "center": tuple(t.center),
+        drag = {"key": key, "start": values, "anchor": anchor, "applied": dict(values),
+                "pushed": False,
+                "view": self._view_matrix(), "mouse": np.array([x, y]), "center": tuple(t.center),
                 "base": np.asarray(t.base, float).copy()}
         if key in TRANSLATE_KEYS:
             axis = np.eye(3)["xyz".index(_axis_of(key))]
@@ -894,7 +940,13 @@ class MoveGizmo:
                 handle = self.handles[key]
                 project = self._projector()
                 pts = project(handle.world)
-                g = handle.world[int(np.argmin(np.linalg.norm(pts - (x, y), axis=1)))]
+                dist = np.linalg.norm(pts - (x, y), axis=1)
+                # 線に見える輪は手前と奥の半分が重なるので、近い点のうち手前のものを使う
+                near = dist <= dist.min() + HIT_TOLERANCE * self._line_ratio
+                cam_pos = self._camera_state()
+                depth = (handle.world - cam_pos["position"]) @ unit(cam_pos["direction"])
+                candidates = np.flatnonzero(near)
+                g = handle.world[int(candidates[np.argmin(depth[candidates])])]
                 tangent = unit(np.cross(axis, g - anchor))
                 p0, p1 = project(np.vstack([g, g + tangent * self._scale * 10]))
                 drag["tangent"] = unit(p1 - p0)
@@ -926,8 +978,10 @@ class MoveGizmo:
             s = closest_param(drag["anchor"], drag["axis"], origin, direction)
             if s is None:
                 return None
+            delta = snap(s - drag["s0"], step)
             values = dict(start)
-            values[key] = round(start[key] + snap(s - drag["s0"], step), 6)
+            if delta != 0:
+                values[key] = round(start[key] + delta, 6)
             return values
         if drag["plane"]:
             hit = ray_plane(drag["anchor"], drag["axis"], origin, direction)
@@ -939,7 +993,10 @@ class MoveGizmo:
             moved = np.array([x, y]) - drag["mouse"]
             drag["angle"] = math.degrees(float(np.dot(moved, drag["tangent"]))
                                          / max(1.0, drag["radius_px"]))
-        angle = start[key] + snap(drag["angle"], step)
+        delta = snap(drag["angle"], step)
+        if delta == 0:
+            return dict(start)             # 動いていない: 入れた値をそのまま (丸めない)
+        angle = start[key] + delta
         return rotate_about(start, drag["center"], drag["base"], key, angle, drag["anchor"])
 
     def _drag_to(self, x: float, y: float):
@@ -955,20 +1012,46 @@ class MoveGizmo:
         if values is None or self.drag is None:
             return
         current = self.panel.transform.values()
-        if all(abs(values[k] - current[k]) < 1e-9 for k in current):
+        if not _same(current, self.drag["applied"]):
+            # ドラッグ中に「元に戻す」やキーでの微調整などで値が外から変わった:
+            # そちらを優先してドラッグをやめる (上書きしない)
+            self._end(apply_last=False, external=True)
+            return
+        if _same(values, current):
             return
         if not self.drag["pushed"]:
-            # 1 回のドラッグで 1 回の「元に戻す」: 動かし始めの値を最初の 1 回だけ積む
-            self.panel.undo_stack.push(self.drag["start"])
+            # 1 回のドラッグで 1 回の「元に戻す」: 動かし始めの値を最初の 1 回だけ積む。
+            # 積むとやり直しの履歴が消えるので、元の位置で離したとき戻せるよう取っておく
+            stack = self.panel.undo_stack
+            self.drag["redo"] = list(getattr(stack, "_redo", []))
+            stack.push(self.drag["start"])
             self.drag["pushed"] = True
         self.panel.transform.set_values(**values)
+        self.drag["applied"] = self.panel.transform.values()
         self.panel._refresh_values()
         self.panel._emit()                 # -> on_transform_changed (3D・2D・重なり誤差)
 
-    def _end(self):
+    def _end(self, apply_last: bool = True, external: bool = False):
+        """ドラッグを終える。値が動いていれば、ここで 1 回だけ「元に戻す」に積む。"""
         self._apply_timer.stop()
-        self._apply_pending()
-        self.drag = None
+        if apply_last:
+            self._apply_pending()
+        self._pending = None
+        drag, self.drag = self.drag, None
+        if drag is None:
+            return
+        if not external and drag["pushed"] \
+                and _same(self.panel.transform.values(), drag["start"]):
+            # 動かしてから元の位置に戻して離した: 積んだ 1 回を取り消し、やり直しの履歴も戻す
+            stack = self.panel.undo_stack
+            undo = getattr(stack, "_undo", None)
+            redo = getattr(stack, "_redo", None)
+            if undo and _same(undo[-1], drag["start"]) and redo is not None:
+                undo.pop()
+                redo[:] = drag["redo"]
+                sync = getattr(self.panel, "_sync_buttons", None)
+                if sync is not None:
+                    sync()
         x, y = self._event_position()
         self.hover = None
         self._set_hover(self.hit(x, y), render=False)

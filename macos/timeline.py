@@ -83,7 +83,12 @@ def elide(text: str, limit: int = LABEL_CHARS) -> str:
 def merge_number(title: str, fallback: int) -> int:
     """「結合結果 #3 (3 シリーズ)」から 3 を取り出す。無ければ fallback。"""
     m = re.search(r"#(\d+)", str(title or ""))
-    return int(m.group(1)) if m else int(fallback)
+    if m:
+        try:
+            return int(m.group(1))
+        except ValueError:                 # 桁が多すぎる数字は int にできない
+            pass
+    return int(fallback)
 
 
 def clean_values(values) -> dict | None:
@@ -1037,7 +1042,9 @@ class Timeline(QtCore.QObject):
             return "初期配置が変わったため、この位置合わせには戻せません"
         center_now = _flat(getattr(t, "center", None))
         if event.get("center") is not None and center_now is not None:
-            target = adjust_for_center(target, event["center"], center_now)
+            target = clean_values(adjust_for_center(target, event["center"], center_now))
+            if target is None:             # 中心が極端で、合わせ直した値が有限にならない
+                return "この位置合わせには戻せません"
         if clean_values(panel.transform.values()) == target:
             return "この位置合わせの状態です"
         # 元コードのリセットと同じ道筋: 元に戻すの履歴に積んでから値を変え、通知する
@@ -1098,7 +1105,8 @@ def adjust_for_center(values: dict, old_center, new_center) -> dict:
     if old.shape != (3,) or new.shape != (3,) or np.allclose(old, new):
         return dict(values)
     r = RigidTransform(**{k: values[k] for k in ("rx", "ry", "rz")}).rotation()
-    t = np.array([values["tx"], values["ty"], values["tz"]], float) + (np.eye(3) - r) @ (old - new)
+    with np.errstate(over="ignore", invalid="ignore"):   # 有限でない結果は呼ぶ側で断る
+        t = np.array([values["tx"], values["ty"], values["tz"]], float) + (np.eye(3) - r) @ (old - new)
     out = dict(values)
     out.update(tx=float(t[0]), ty=float(t[1]), tz=float(t[2]))
     return out

@@ -102,6 +102,7 @@ def test_merge_number_and_labels():
     assert tl.event_label(h.events[1]) == "結合 #2"          # 番号が無ければ数える
     tip = tl.event_tooltip(h.events[0])
     assert "+4.00" in tip and "継ぎ目 Z 軸" in tip
+    assert tl.merge_number("結合結果 #" + "9" * 5000, 7) == 7   # int にできない桁数
     h.add_export("STL", "/home/me/out/head.stl", "結合結果 #3")
     assert tl.event_label(h.events[-1]) == "STL"
     assert "head.stl" in tl.event_tooltip(h.events[-1])
@@ -506,6 +507,23 @@ def test_alignment_on_a_merged_input_does_not_apply_to_a_replacement(window):
     assert align in w.timeline.stale_indexes()
     w.timeline.activate(align)
     assert w.align_panel.transform.values()["tx"] == 0.0
+
+
+def test_extreme_saved_center_is_not_applied(window):
+    """合わせ直すと無限大になる中心の位置合わせは、戻さずに断る。"""
+    w = window
+    _load(w, "CT A")
+    _load(w, "CT B")
+    _set_moving(w, 1)
+    w.align_panel._on_nudge("tx", 1.0)
+    h = w.timeline.history
+    align = len(h.events) - 1
+    assert h.events[align]["kind"] == "align"
+    h.events[align]["values"] = _vals(rz=180.0)
+    h.events[align]["center"] = [1.5e308, 0.0, 0.0]
+    before = w.align_panel.transform.values()
+    w.timeline.activate(align)
+    assert w.align_panel.transform.values() == before
 
 
 def _legacy_session(volume_title=MERGED):

@@ -509,6 +509,8 @@ class MoveGizmo:
         self._commands: dict[str, int] = {}
         self._layers = self.render_window.GetNumberOfLayers()
         self._set_metric = None
+        self._emitting = False             # 自分でパネルの値を変えている最中
+        self._listening = False
         try:
             self._attach()
         except Exception:
@@ -526,6 +528,8 @@ class MoveGizmo:
             self.render_window.SetNumberOfLayers(2)
         self.render_window.AddRenderer(self.renderer)
         self._observe(self.viewer.renderer, "StartEvent", self._sync, 0.5)
+        self.panel.transform_changed.connect(self._on_transform_changed)
+        self._listening = True
         for event, callback in (("LeftButtonPressEvent", self._on_press),
                                 ("LeftButtonReleaseEvent", self._on_release),
                                 ("MouseMoveEvent", self._on_move),
@@ -553,6 +557,12 @@ class MoveGizmo:
                 pass
         self._observers = []
         self._commands = {}
+        if self._listening:
+            try:
+                self.panel.transform_changed.disconnect(self._on_transform_changed)
+            except (TypeError, RuntimeError):
+                pass
+            self._listening = False
         if self._set_metric is not None:
             progress, original, own = self._set_metric
             if own:
@@ -860,8 +870,8 @@ class MoveGizmo:
 
     def _on_press(self, *_):
         if self.drag is not None:
-            self._abort("LeftButtonPressEvent")
-            return
+            # 前のドラッグの「離した」が届いていなかった: それを終えてから、この押しを普通に扱う
+            self._end(apply_last=False)
         if not self.shown or self._style_busy() or not self.can_drag():
             return
         x, y = self._event_position()
@@ -901,6 +911,9 @@ class MoveGizmo:
         if self.drag is None:
             return
         self._abort("LeftButtonReleaseEvent")
+        if not self.can_drag():
+            self._end(apply_last=False)    # 途中で操作できなくなった: 最後の動きは入れない
+            return
         x, y = self._event_position()
         self._drag_to(x, y)
         self._end()
@@ -1011,8 +1024,11 @@ class MoveGizmo:
         values, self._pending = self._pending, None
         if values is None or self.drag is None:
             return
+        if not self.can_drag():
+            self._end(apply_last=False)
+            return
         current = self.panel.transform.values()
-        if not _same(current, self.drag["applied"]):
+        if self.drag.get("external") or not _same(current, self.drag["applied"]):
             # ドラッグ中に「元に戻す」やキーでの微調整などで値が外から変わった:
             # そちらを優先してドラッグをやめる (上書きしない)
             self._end(apply_last=False, external=True)
@@ -1024,12 +1040,22 @@ class MoveGizmo:
             # 積むとやり直しの履歴が消えるので、元の位置で離したとき戻せるよう取っておく
             stack = self.panel.undo_stack
             self.drag["redo"] = list(getattr(stack, "_redo", []))
+            self.drag["undo"] = list(getattr(stack, "_undo", []))  # 上限で古いものが消えても戻せるように
             stack.push(self.drag["start"])
             self.drag["pushed"] = True
         self.panel.transform.set_values(**values)
         self.drag["applied"] = self.panel.transform.values()
         self.panel._refresh_values()
-        self.panel._emit()                 # -> on_transform_changed (3D・2D・重なり誤差)
+        self._emitting = True
+        try:
+            self.panel._emit()             # -> on_transform_changed (3D・2D・重なり誤差)
+        finally:
+            self._emitting = False
+
+    def _on_transform_changed(self):
+        """パネルの値が変わった。ドラッグ中に自分以外 (元に戻す等) が変えたら印を付ける。"""
+        if self.drag is not None and not self._emitting:
+            self.drag["external"] = True
 
     def _end(self, apply_last: bool = True, external: bool = False):
         """ドラッグを終える。値が動いていれば、ここで 1 回だけ「元に戻す」に積む。"""
@@ -1040,6 +1066,7 @@ class MoveGizmo:
         drag, self.drag = self.drag, None
         if drag is None:
             return
+        external = external or bool(drag.get("external"))
         if not external and drag["pushed"] \
                 and _same(self.panel.transform.values(), drag["start"]):
             # 動かしてから元の位置に戻して離した: 積んだ 1 回を取り消し、やり直しの履歴も戻す
@@ -1047,10 +1074,10 @@ class MoveGizmo:
             undo = getattr(stack, "_undo", None)
             redo = getattr(stack, "_redo", None)
             if undo and _same(undo[-1], drag["start"]) and redo is not None:
-                undo.pop()
+                undo[:] = drag["undo"]
                 redo[:] = drag["redo"]
                 sync = getattr(self.panel, "_sync_buttons", None)
-                if sync is not None:
+                if sync is not None and self.can_drag():   # 操作できないときはボタンを触らない
                     sync()
         x, y = self._event_position()
         self.hover = None

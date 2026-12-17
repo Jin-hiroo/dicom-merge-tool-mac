@@ -438,6 +438,63 @@ def test_edge_on_ring_turns_the_same_way_along_its_line(qapp):
     window.close()
 
 
+def test_fresh_press_ends_stale_drag(qapp):
+    window = _window(qapp)
+    panel = window.align_panel
+    gizmo, start, direction = _start_tx_drag(window)
+    style = gizmo.iren.GetInteractorStyle()
+    _send(window, "LeftButtonPressEvent", 8, 8)        # 離したことが届かないまま、外を押した
+    assert gizmo.drag is None and style.GetState() != 0
+    _send(window, "MouseMoveEvent", 40, 40)
+    _send(window, "LeftButtonReleaseEvent", 40, 40)
+    assert panel.transform.values()["tx"] == 0.0
+    window.close()
+
+
+def test_undo_after_returning_to_start_stops_drag(qapp):
+    window = _window(qapp)
+    panel = window.align_panel
+    gizmo, start, direction = _start_tx_drag(window)
+    _send(window, "MouseMoveEvent", *(start + direction * 40))
+    gizmo._apply_pending()
+    _send(window, "MouseMoveEvent", *start)
+    gizmo._apply_pending()
+    panel.undo()                                       # 値は変わらないが、ドラッグの 1 回が消える
+    _send(window, "MouseMoveEvent", *(start + direction * 60))
+    _send(window, "LeftButtonReleaseEvent", *(start + direction * 60))
+    assert gizmo.drag is None
+    assert panel.transform.values()["tx"] == 0.0
+    window.close()
+
+
+def test_return_to_start_at_history_limit_keeps_all_entries(qapp):
+    window = _window(qapp)
+    panel = window.align_panel
+    stack = panel.undo_stack
+    limit = getattr(stack, "_limit", 200)
+    for i in range(limit):
+        stack.push(dict(panel.transform.values(), ty=float(i + 1)))
+    before = [dict(e) for e in stack._undo]
+    gizmo, start, direction = _start_tx_drag(window)
+    _send(window, "MouseMoveEvent", *(start + direction * 40))
+    gizmo._apply_pending()
+    _send(window, "LeftButtonReleaseEvent", *start)
+    assert stack._undo == before
+    window.close()
+
+
+def test_release_after_controls_disabled_applies_nothing(qapp):
+    window = _window(qapp)
+    panel = window.align_panel
+    gizmo, start, direction = _start_tx_drag(window)
+    panel.set_enabled_controls(False)
+    _send(window, "LeftButtonReleaseEvent", *(start + direction * 60))
+    assert gizmo.drag is None
+    assert panel.transform.values()["tx"] == 0.0
+    assert not panel.undo_btn.isEnabled()
+    window.close()
+
+
 def test_close_detaches(qapp):
     window = _window(qapp)
     gizmo = window.move_gizmo

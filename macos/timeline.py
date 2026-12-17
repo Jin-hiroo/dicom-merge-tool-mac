@@ -796,19 +796,20 @@ def _legacy_merge_matches(event: dict, entry) -> bool:
 def resolve_legacy_merges(history: History, entries) -> None:
     """古いセッションの結合の印に、復元した一覧の行の鍵を付ける (復元のときに 1 回だけ)。
 
-    確かめられた行が 1 つだけのときにその鍵を付け、それ以外は KEY_NONE にして
-    「戻せない」にする。後で同じ名前の結合結果ができても、古い印はそれを指さない。
-    同じ行を指す古い印が複数あれば、後の (新しい) 印にだけ付ける。
+    印から見て当てはまる行が 1 つだけで、その行から見ても当てはまる古い印が
+    1 つだけのときにその鍵を付ける。それ以外は KEY_NONE にして「戻せない」にする。
+    同じ記録の結合結果が 2 つあって片方が消されていると、どちらの印が残った行の
+    ものか分からないので、どちらにも付けない。後で同じ名前の結合結果ができても、
+    古い印はそれを指さない。
     """
-    claimed = set()
-    for event in reversed(history.events):
-        if event["kind"] != KIND_MERGE or event.get("key"):
-            continue
-        found = [e for e in entries
-                 if _legacy_merge_matches(event, e) and id(e) not in claimed]
-        if len(found) == 1:
-            claimed.add(id(found[0]))
-            event["key"] = entry_key(found[0])
+    legacy = [e for e in history.events if e["kind"] == KIND_MERGE and not e.get("key")]
+    rows = [e for e in entries if getattr(e, "merged", False)]
+    found = {id(ev): [r for r in rows if _legacy_merge_matches(ev, r)] for ev in legacy}
+    for event in legacy:
+        rows_for = found[id(event)]
+        if len(rows_for) == 1 and sum(
+                1 for other in legacy if rows_for[0] in found[id(other)]) == 1:
+            event["key"] = entry_key(rows_for[0])
         else:
             event["key"] = KEY_NONE
 
@@ -862,22 +863,37 @@ class Timeline(QtCore.QObject):
     def _matches_pair(self, event: dict) -> bool:
         """印の Fixed / Moving が今の組の行そのものか (名前ではなく行の鍵で比べる)。"""
         fixed, moving = self._roles()
-        if moving is None or not key_matches(moving, event.get("moving_key", "")):
+        if moving is None or not self._is_keyed_row(moving, event.get("moving_key", "")):
             return False
         if fixed is None:
             return not event.get("fixed_key") and not event.get("fixed")
-        return key_matches(fixed, event.get("fixed_key", ""))
+        return self._is_keyed_row(fixed, event.get("fixed_key", ""))
+
+    def _is_keyed_row(self, entry, key: str) -> bool:
+        """行 entry が鍵 key の指すただ 1 つの行か。古い DICOM の鍵は、同じシリーズの
+        行が一覧に 2 つあるとどちらのものか分からないので認めない。"""
+        index, found = self._find_entry("", key=key)
+        return found is entry
 
     def _find_entry(self, title: str, merged: bool | None = None, key: str = "",
                     allow_title: bool = False):
-        """鍵 key の指す行。鍵が無ければ、allow_title のときだけ名前で探す。"""
+        """鍵 key の指す行。鍵が無ければ、allow_title のときだけ名前で探す。
+
+        古い鍵 (DICOM の SeriesInstanceUID、名前) は同じものの行が複数ありうる。
+        そのときは読み込み済みの行が 1 つだけならそれ、そうでなければ見つからない扱い。
+        """
+        found = []
         for i, e in enumerate(self.window.series_panel.entries):
             if merged is not None and bool(e.merged) != merged:
                 continue
             if key_matches(e, key, allow_title=allow_title) if key \
                     else (allow_title and e.title == title):
-                return i, e
-        return -1, None
+                if key.startswith(KEY_ROW):
+                    return i, e
+                found.append((i, e))
+        if len(found) > 1:
+            found = [(i, e) for i, e in found if getattr(e, "volume", None) is not None]
+        return found[0] if len(found) == 1 else (-1, None)
 
     def _find_event_entry(self, event: dict):
         """印 (読込・結合) の指す行。結合の印は行の鍵でしか探さない。"""

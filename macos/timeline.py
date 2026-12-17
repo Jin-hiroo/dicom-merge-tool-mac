@@ -298,7 +298,7 @@ class History:
         history = cls()
         try:
             version = int(data.get("version", 0)) if isinstance(data, dict) else 0
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):   # 1e999 は int にできない
             version = 0
         if version != FORMAT_VERSION:
             return history
@@ -311,7 +311,7 @@ class History:
                 history.events.append(event)
         try:
             current = int(data.get("current", len(history.events) - 1))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             current = len(history.events) - 1
         if not history.events:
             history.current = -1

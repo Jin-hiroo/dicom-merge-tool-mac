@@ -556,6 +556,13 @@ class MoveGizmo:
         self._on_metric(progress.metric.text())
 
     def detach(self):
+        # 閉じるときにドラッグ中なら、そこまで動かした値で決める (履歴と題名に記録してから
+        # 元コードが自動保存する)。記録する側への知らせはその後で外す
+        try:
+            self.settle(commit=True)
+        except Exception:                              # noqa: BLE001
+            log.exception("move gizmo: could not settle the drag on detach")
+        self.commit_listeners.clear()
         self._apply_timer.stop()
         self.drag = None
         for obj, tag in self._observers:
@@ -1114,6 +1121,16 @@ class MoveGizmo:
         # 元の位置に戻っていれば、_end が積んだ 1 回を取り消して履歴を戻す
         self._end(apply_last=False, external=external)
 
+    def settle(self, commit: bool = True):
+        """ドラッグ中なら終わらせる。commit なら今の値で決め (離したのと同じ)、
+        そうでなければ取り消して動かし始めの位置に戻す。ドラッグ中でなければ何もしない。"""
+        if self.drag is None:
+            return
+        if commit:
+            self._end(apply_last=True)
+        else:
+            self.cancel_drag()
+
     @property
     def live_update(self) -> bool:
         """ドラッグ途中の値をパネルに流している最中か (記録する側はこの間を飛ばす)。"""
@@ -1222,3 +1239,26 @@ def install_move_gizmo(window) -> MoveGizmo | None:
 
     viewer3d.close_viewer = close
     return gizmo
+
+
+def install_drag_settling(window, gizmo: MoveGizmo):
+    """保存と復元の前に、途中のドラッグを終わらせる。
+
+    ほかの機能が _collect_settings などを包み終えてから呼ぶ (いちばん外側に置く)。
+    - 保存 (明示保存・自動保存・環境設定): 中身を集める前に今の値で決める。決めた値が
+      履歴に入り、題名の未保存の印も保存の開始より前に付くので、保存後に正しく消える
+    - 復元: 前のセッションのドラッグが新しいセッションに記録されないよう、取り消す
+    """
+    collect = window._collect_settings
+    loaded = window._on_session_loaded
+
+    def collect_settings(*args, **kwargs):
+        gizmo.settle(commit=True)
+        return collect(*args, **kwargs)
+
+    def on_session_loaded(*args, **kwargs):
+        gizmo.settle(commit=False)
+        return loaded(*args, **kwargs)
+
+    window._collect_settings = collect_settings
+    window._on_session_loaded = on_session_loaded

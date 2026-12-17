@@ -674,3 +674,63 @@ def test_only_a_committed_drag_is_recorded(qapp):
     panel.undo()
     assert len(timeline.history.events) >= before
     window.close()
+
+
+def _drag_tx_partway(window):
+    gizmo, start, direction = _start_tx_drag(window)
+    _send(window, "MouseMoveEvent", *(start + direction * 40))
+    gizmo._apply_pending()
+    assert window.align_panel.transform.values()["tx"] != 0.0
+    return gizmo
+
+
+def test_save_mid_drag_commits_before_collecting(qapp):
+    """ドラッグ中に保存したら、中身を集める前にドラッグを決める (履歴に入り、
+    題名の印は保存の開始より前に付く)。"""
+    window = _window(qapp)
+    timeline = getattr(window, "timeline", None)
+    title = getattr(window, "document_title", None)
+    if timeline is None or title is None:
+        pytest.skip("履歴の帯・題名なし")
+    timeline.clear()
+    count = len(timeline.history.events)
+    gizmo = _drag_tx_partway(window)
+    revision = title.revision
+
+    data = window._collect_settings()
+    assert gizmo.drag is None
+    assert len(timeline.history.events) == count + 1
+    assert timeline.history.events[-1]["kind"] == "align"
+    assert len(data["mac_timeline"]["events"]) == count + 1   # 決めた値が保存に入る
+    assert title.revision != revision                          # _start より前に印が付く
+    window.close()
+
+
+def test_close_mid_drag_commits_then_drops_listeners(qapp):
+    window = _window(qapp)
+    timeline = getattr(window, "timeline", None)
+    if timeline is None:
+        pytest.skip("履歴の帯なし")
+    timeline.clear()
+    count = len(timeline.history.events)
+    gizmo = _drag_tx_partway(window)
+    window.close()
+    assert gizmo.drag is None
+    assert len(timeline.history.events) == count + 1          # 自動保存の前に記録した
+    assert gizmo.commit_listeners == []
+
+
+def test_restore_mid_drag_cancels_the_drag(qapp):
+    """前のセッションのドラッグを、復元した新しいセッションに記録しない。"""
+    window = _window(qapp)
+    timeline = getattr(window, "timeline", None)
+    if timeline is None:
+        pytest.skip("履歴の帯なし")
+    timeline.clear()
+    count = len(timeline.history.events)
+    gizmo = _drag_tx_partway(window)
+    window._on_session_loaded({})                 # 空の結果: 元コードは何もしない
+    assert gizmo.drag is None
+    assert window.align_panel.transform.values()["tx"] == 0.0
+    assert len(timeline.history.events) == count
+    window.close()

@@ -180,6 +180,13 @@ def _window(qapp):
     return window
 
 
+@pytest.fixture(autouse=True)
+def _button_held(monkeypatch):
+    """テストの合成イベントには Qt のボタン状態がないので、押している扱いにする。"""
+    import move_gizmo
+    monkeypatch.setattr(move_gizmo.MoveGizmo, "_left_button_held", lambda self: True)
+
+
 def _send(window, event, x, y, shift=0):
     iren = window.viewer3d.interactor.GetRenderWindow().GetInteractor()
     iren.SetEventInformation(int(round(x)), int(round(y)), 0, shift, "\0", 0)
@@ -294,6 +301,140 @@ def test_preview_mode_hides_gizmo_and_hud(qapp):
     window.mode_tabs.setCurrentIndex(1)                # プレビュー
     window.viewer3d.render()
     assert not gizmo.shown and not gizmo.hud.actor.GetVisibility()
+    window.close()
+
+
+def _start_tx_drag(window):
+    gizmo = window.move_gizmo
+    x, y = _arrow_mid(gizmo, "tx")
+    _send(window, "LeftButtonPressEvent", x, y)
+    assert gizmo.drag is not None
+    tip = gizmo._projector()(gizmo.handles["tx"].hit_world)[1]
+    direction = (tip - (x, y)) / np.linalg.norm(tip - (x, y))
+    return gizmo, np.array([x, y]), direction
+
+
+def test_lost_release_ends_drag_with_one_undo_step(qapp, monkeypatch):
+    import move_gizmo
+    window = _window(qapp)
+    panel = window.align_panel
+    gizmo, start, direction = _start_tx_drag(window)
+    _send(window, "MouseMoveEvent", *(start + direction * 40))
+    gizmo._apply_pending()
+    moved = panel.transform.values()["tx"]
+    assert moved > 0
+    # 離したことが届かず、ボタンを押していないのにマウスが動いた
+    monkeypatch.setattr(move_gizmo.MoveGizmo, "_left_button_held", lambda self: False)
+    _send(window, "MouseMoveEvent", *(start + direction * 80))
+    assert gizmo.drag is None
+    assert panel.transform.values()["tx"] == moved
+    assert len(panel.undo_stack._undo) == 1
+    window.close()
+
+
+def test_toggle_mid_drag_ends_drag(qapp):
+    window = _window(qapp)
+    gizmo, start, direction = _start_tx_drag(window)
+    gizmo.action.trigger()
+    assert gizmo.drag is None
+    _send(window, "MouseMoveEvent", *(start + direction * 60))
+    assert window.align_panel.transform.values()["tx"] == 0.0
+    window.close()
+
+
+def test_undo_mid_drag_wins_over_the_drag(qapp):
+    window = _window(qapp)
+    panel = window.align_panel
+    gizmo, start, direction = _start_tx_drag(window)
+    _send(window, "MouseMoveEvent", *(start + direction * 40))
+    gizmo._apply_pending()
+    assert panel.transform.values()["tx"] > 0
+    panel.undo()                                   # ドラッグ中に Cmd+Z
+    _send(window, "MouseMoveEvent", *(start + direction * 60))
+    _send(window, "LeftButtonReleaseEvent", *(start + direction * 60))
+    assert gizmo.drag is None
+    assert panel.transform.values()["tx"] == 0.0
+    assert not panel.undo_stack._undo and panel.undo_stack._redo
+    window.close()
+
+
+def test_drag_back_to_start_keeps_history(qapp):
+    window = _window(qapp)
+    panel = window.align_panel
+    panel.undo_stack._redo.append(dict(panel.transform.values(), tx=5.0))
+    gizmo, start, direction = _start_tx_drag(window)
+    _send(window, "MouseMoveEvent", *(start + direction * 40))
+    gizmo._apply_pending()
+    _send(window, "LeftButtonReleaseEvent", *start)
+    assert panel.transform.values()["tx"] == 0.0
+    assert not panel.undo_stack._undo and len(panel.undo_stack._redo) == 1
+    window.close()
+
+
+def test_stationary_click_keeps_exact_values(qapp):
+    window = _window(qapp)
+    panel = window.align_panel
+    panel.transform.set_values(tx=0.1234567891, rz=180.0)
+    window.on_transform_changed()
+    window.viewer3d.render()
+    before = panel.transform.values()
+    for key in ("tx", "rz"):
+        gizmo = window.move_gizmo
+        if key == "tx":
+            x, y = _arrow_mid(gizmo, key)
+        else:
+            pts = gizmo._projector()(gizmo.handles[key].world)
+            x, y = pts[int(np.argmin(pts[:, 1]))]
+        assert gizmo.hit(x, y) == key
+        _send(window, "LeftButtonPressEvent", x, y)
+        _send(window, "LeftButtonReleaseEvent", x, y)
+        assert panel.transform.values() == before
+    assert not panel.undo_stack._undo
+    window.close()
+
+
+def test_camera_change_mid_drag_does_not_move(qapp):
+    window = _window(qapp)
+    panel = window.align_panel
+    gizmo, start, _direction = _start_tx_drag(window)
+    window.viewer3d.renderer.GetActiveCamera().Azimuth(45)
+    _send(window, "MouseMoveEvent", *start)
+    _send(window, "LeftButtonReleaseEvent", *start)
+    assert panel.transform.values()["tx"] == 0.0
+    assert not panel.undo_stack._undo
+    window.close()
+
+
+def test_edge_on_ring_turns_the_same_way_along_its_line(qapp):
+    window = _window(qapp)
+    window.viewer3d.set_view("前 (A)")
+    window.viewer3d.reset_camera()
+    window.viewer3d.render()
+    gizmo = window.move_gizmo
+    checked = 0
+    for key in ("rx", "ry", "rz"):
+        pts = gizmo._projector()(gizmo.handles[key].world)
+        center = pts.mean(axis=0)
+        _, sv, vt = np.linalg.svd(pts - center)
+        if sv[1] > 1e-3 * sv[0] * len(pts):
+            continue                               # 線に見える (真横から見た) 輪だけを見る
+        along = vt[0]
+        signs = set()
+        for t in np.linspace(-25, 25, 11):
+            x, y = center + along * t
+            if gizmo.hit(x, y) != key:
+                continue
+            _send(window, "LeftButtonPressEvent", x, y)
+            assert gizmo.drag is not None
+            if gizmo.drag["plane"]:
+                gizmo._end(apply_last=False)
+                continue
+            values = gizmo.target_values(*(np.array([x, y]) + along * 10))
+            signs.add(np.sign(values[key] - gizmo.drag["start"][key]))
+            gizmo._end(apply_last=False)
+        assert len(signs) == 1, (key, signs)
+        checked += 1
+    assert checked
     window.close()
 
 

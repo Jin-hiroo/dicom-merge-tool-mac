@@ -77,7 +77,9 @@ def test_step_reasons_ignore_busy():
 
 
 def test_step_reasons_in_preview_mode_merge_follows_loaded_series():
-    assert ws.step_reasons(True, None, None, True, why)["merge"] == ""
+    assert ws.step_reasons(True, None, None, True, why, entry())["merge"] == ""
+    # 表示しているシリーズがなければ、書き出すものがない
+    assert ws.step_reasons(True, None, None, True, why)["merge"] == ws.NEED_PREVIEW
     assert ws.step_reasons(False, None, None, True, why)["merge"] == ws.NEED_LOADED
 
 
@@ -218,3 +220,26 @@ def test_collapse_is_remembered(window, qapp):
 
 def test_install_refuses_unexpected_window(qapp):
     assert ws.install_workflow_steps(SimpleNamespace()) is None
+
+
+@needs_screen
+def test_undo_shortcut_works_while_align_is_hidden(window, qapp):
+    """位置合わせの手順を出していない間は、窓のショートカットが元に戻すを受け持つ。"""
+    steps = ws.install_workflow_steps(window)
+    assert steps._undo_shortcuts
+    assert all(sc.isEnabled() for sc in steps._undo_shortcuts)
+    steps.current = "align"
+    steps._show_step("align")
+    # ボタンが見えている間はボタンのショートカットだけ (両方あると Qt はどちらも動かさない)
+    assert not any(sc.isEnabled() for sc in steps._undo_shortcuts)
+    steps.set_right_collapsed(True, save=False)
+    assert all(sc.isEnabled() for sc in steps._undo_shortcuts)
+
+
+@needs_screen
+def test_preview_toggle_is_locked_while_busy(window):
+    steps = ws.install_workflow_steps(window)
+    steps._on_busy_changed(True)
+    assert not steps.preview_btn.isEnabled()
+    steps._on_busy_changed(False)
+    assert steps.preview_btn.isEnabled()

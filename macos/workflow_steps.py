@@ -56,6 +56,7 @@ STEP_TIPS = {key: tip for key, _, tip in STEPS}
 STEP_PANELS = {"segment": "segment_panel", "align": "align_panel", "merge": "merge_panel"}
 
 NEED_LOADED = "シリーズを読み込むと使えます。"
+NEED_PREVIEW = "プレビューするシリーズを一覧で選ぶと使えます。"
 PREVIEW_TIP = ("選んだ 1 件だけを表示して中身を確かめる。\n"
                "もう一度押すと Fixed / Moving の表示に戻る。")
 
@@ -69,10 +70,12 @@ RIGHT_MAX_WIDTH = 420
 # ---------------------------------------------------------------------------
 # 純粋な判定 (テストしやすいよう Qt に依存しない)
 # ---------------------------------------------------------------------------
-def step_reasons(has_loaded: bool, fixed, moving, preview_mode: bool, why_disabled) -> dict:
+def step_reasons(has_loaded: bool, fixed, moving, preview_mode: bool, why_disabled,
+                 preview_target=None) -> dict:
     """手順ごとの「使えない理由」。空文字なら使える。
 
     ``why_disabled`` は MainWindow._why_disabled と同じ引数を取る関数。
+    ``preview_target`` はプレビューで表示しているシリーズ (元コードの _export_target)。
     処理中 (busy) は理由にしない (モジュールの説明を参照)。
     """
     reasons = {
@@ -82,7 +85,12 @@ def step_reasons(has_loaded: bool, fixed, moving, preview_mode: bool, why_disabl
     }
     if preview_mode:
         # プレビュー中は表示している 1 件を書き出せる
-        reasons["merge"] = "" if has_loaded else NEED_LOADED
+        if not has_loaded:
+            reasons["merge"] = NEED_LOADED
+        elif preview_target is None or not getattr(preview_target, "loaded", False):
+            reasons["merge"] = NEED_PREVIEW
+        else:
+            reasons["merge"] = ""
     else:
         # 結合には Moving も要るが、Fixed だけでも書き出しはできる
         reasons["merge"] = why_disabled(fixed, moving, False, need_moving=False)
@@ -341,10 +349,39 @@ class WorkflowSteps(QtCore.QObject):
             keep_hidden(mode_tabs)
             mode_tabs.currentChanged.connect(self._sync_preview_button)
 
+        self._install_undo_shortcuts()
         self._hook_refresh()
         self._restore_collapsed()
         self._show_step(self.current)
         self.refresh()
+
+    # -- 位置合わせの「元に戻す」 ----------------------------------------------
+    def _install_undo_shortcuts(self):
+        """位置合わせの手順を出していなくても Cmd+Z / Cmd+Shift+Z を効かせる。
+
+        元コードでは「元に戻す」「やり直す」ボタンにショートカットが付いているが、
+        ボタンが隠れると効かなくなる。一方、矢印キーでの移動はアプリ全体で効くので、
+        ほかの手順で動かしたものを戻せなくなる。ボタンが見えない間だけ、窓に付けた
+        同じショートカットでボタンを押す (両方が有効だと Qt はどちらも動かさない)。
+        """
+        panel = self.window.align_panel
+        self._undo_shortcuts = []
+        for name, keys in (("undo_btn", QtGui.QKeySequence.Undo),
+                           ("redo_btn", QtGui.QKeySequence.Redo)):
+            button = getattr(panel, name, None)
+            if button is None:
+                continue
+            shortcut = QtWidgets.QShortcut(QtGui.QKeySequence(keys), self.window)
+            shortcut.setContext(QtCore.Qt.WindowShortcut)
+            shortcut.activated.connect(
+                lambda b=button: b.animateClick() if b.isEnabled() else None)
+            self._undo_shortcuts.append(shortcut)
+        self._sync_undo_shortcuts()
+
+    def _sync_undo_shortcuts(self):
+        align_shown = self.current == "align" and not self.right.isHidden()
+        for shortcut in getattr(self, "_undo_shortcuts", []):
+            shortcut.setEnabled(not align_shown)
 
     # -- 元コードのモード ----------------------------------------------------
     def _find_mode_indices(self) -> dict | None:
@@ -548,6 +585,7 @@ class WorkflowSteps(QtCore.QObject):
         self.buttons[key].setChecked(True)
         self.stack.setCurrentWidget(self.pages[key])
         self.right_header.set_title(STEP_NAMES[key])
+        self._sync_undo_shortcuts()
 
     # -- 状態の反映 ----------------------------------------------------------
     def _hook_refresh(self):
@@ -567,8 +605,14 @@ class WorkflowSteps(QtCore.QObject):
                 signal.connect(lambda *_: self.refresh())
         runner = getattr(window, "runner", None)
         if runner is not None and hasattr(runner, "busy_changed"):
-            runner.busy_changed.connect(
-                lambda busy: self.load_panel.add_btn.setEnabled(not busy))
+            runner.busy_changed.connect(self._on_busy_changed)
+
+    def _on_busy_changed(self, busy: bool):
+        self.load_panel.add_btn.setEnabled(not busy)
+        if self.preview_btn is not None:
+            # 元コードはプレビューに切り替えると、処理中の仕事 (保存・結合・書出し) を
+            # 中断してしまう。処理中は切り替えさせない
+            self.preview_btn.setEnabled(not busy)
 
     def refresh(self):
         window = self.window
@@ -577,8 +621,11 @@ class WorkflowSteps(QtCore.QObject):
         fixed = panel.by_role("fixed") if hasattr(panel, "by_role") else None
         moving = panel.by_role("moving") if hasattr(panel, "by_role") else None
         has_loaded = any(getattr(e, "loaded", False) for e in entries)
+        target = None
+        if self.preview_mode and hasattr(window, "_export_target"):
+            target = window._export_target()
         self.reasons = step_reasons(has_loaded, fixed, moving, self.preview_mode,
-                                    window._why_disabled)
+                                    window._why_disabled, target)
         for key, button in self.buttons.items():
             reason = self.reasons[key]
             dimmed = bool(reason)
@@ -634,6 +681,7 @@ class WorkflowSteps(QtCore.QObject):
                 sizes[widest] -= give
                 self.splitter.setSizes(sizes)
         opener.setVisible(collapsed)
+        self._sync_undo_shortcuts()
         if save:
             st = self._settings()
             if st is not None:

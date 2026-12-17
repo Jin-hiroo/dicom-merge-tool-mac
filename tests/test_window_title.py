@@ -18,6 +18,7 @@ import launcher  # noqa: E402
 if "app.core.session" not in sys.modules:
     launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
 os.environ["HEAD3DV1_NO_RESTORE"] = "1"
+os.environ["HEAD3DV1_SETTINGS_SCOPE"] = "test-window-title"   # 本物の設定に書かない
 
 from PyQt5 import QtCore, QtWidgets  # noqa: E402
 
@@ -53,7 +54,7 @@ class FakeWindow(QtWidgets.QWidget):
 
     def _start_restore(self, folder):
         self.calls.append(("start", folder))
-        self._on_session_loaded({"entries": []})   # 元コードは処理の完了で呼ぶ
+        self._on_session_loaded({"entries": [], "folder": folder})   # 元コードは処理の完了で呼ぶ
 
     def _on_scan_done(self, result):
         self.calls.append(("scan", result))
@@ -119,4 +120,20 @@ def test_user_actions_on_real_window_mark_modified(qapp):
     assert not window.isWindowModified()
     window.align_panel.reset()             # 利用者の操作 (transform_changed が出る)
     assert window.isWindowModified()
+
+    window.setWindowModified(False)
+    window._apply_settings(window._collect_settings() | {
+        "merge": {**window._collect_settings()["merge"],
+                  "smooth": int(window.merge_panel.smooth.value()) + 1}})
+    assert not window.isWindowModified()   # 元コードが値を戻しただけ
+    window.merge_panel.smooth.setValue(window.merge_panel.smooth.value() + 1)
+    assert window.isWindowModified()       # 保存される設定を変えた
     window.close()
+
+
+def test_restore_name_comes_from_the_finished_restore(qapp, tmp_path):
+    """処理中に別のセッションを開こうとして断られても、名前は復元したものになる。"""
+    w = FakeWindow()
+    wt.DocumentTitle(w, "head3Dv1", tmp_path / "autosave")
+    w._on_session_loaded({"entries": [], "folder": str(tmp_path / "caseA")})
+    assert w.windowTitle() == "caseA[*] - head3Dv1"

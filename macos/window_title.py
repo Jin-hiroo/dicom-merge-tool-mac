@@ -15,6 +15,8 @@
 - 利用者の操作: 位置合わせの変更 (transform_changed)、役割・色・削除、
   再セグメント。セッションの復元中に元コードが値を戻すときはこれらのシグナルが
   出ない作りなので、復元しただけで「変更あり」にはならない
+- セッションに保存される設定 (元コードの _collect_settings が集めるもの) の
+  入力欄の変更。元コードが _apply_settings で値を戻している間は印を付けない
 """
 from __future__ import annotations
 
@@ -35,6 +37,33 @@ CHANGING_SIGNALS = (
     ("series_panel", "color_changed"),
     ("segment_panel", "apply_requested"),
 )
+# セッションに保存される設定の入力欄 (パネルの属性名, 入力欄の属性名)。
+# 元コードの _collect_settings と同じものを並べる
+SETTINGS_WIDGETS = (
+    ("segment_panel", "preset"), ("segment_panel", "spin"),
+    ("segment_panel", "largest_cc"), ("segment_panel", "island_enable"),
+    ("segment_panel", "island_size"),
+    ("align_panel", "init_mode"), ("align_panel", "translate_step"),
+    ("align_panel", "rotate_step"),
+    ("merge_panel", "blend"), ("merge_panel", "target_tris"),
+    ("merge_panel", "smooth"), ("merge_panel", "fill_holes"),
+    ("merge_panel", "high_quality"), ("merge_panel", "series_description"),
+    ("merge_panel", "dicom_threshold"),
+)
+
+
+def _change_signal(widget):
+    """入力欄の「値が変わった」シグナル。知らない種類なら None。"""
+    from PyQt5 import QtWidgets
+    if isinstance(widget, QtWidgets.QComboBox):
+        return widget.currentIndexChanged
+    if isinstance(widget, (QtWidgets.QSpinBox, QtWidgets.QDoubleSpinBox, QtWidgets.QSlider)):
+        return widget.valueChanged
+    if isinstance(widget, QtWidgets.QAbstractButton):
+        return widget.toggled
+    if isinstance(widget, QtWidgets.QLineEdit):
+        return widget.textEdited
+    return None
 
 
 def document_title(name: str | None, app_name: str) -> str:
@@ -62,14 +91,20 @@ class DocumentTitle:
         self.app_name = app_name
         self.autosave_dir = autosave_dir
         self.name = ""
-        self._restoring = None
+        self._applying = 0               # 元コードが設定を戻している間は 1 以上
         self._wrap_session()
+        self._wrap_apply_settings()
         for name in CHANGING_CALLBACKS:
             self._wrap(name)
         for panel_name, signal_name in CHANGING_SIGNALS:
             signal = getattr(getattr(window, panel_name, None), signal_name, None)
             if signal is not None:
                 signal.connect(self.mark_modified)
+        for panel_name, widget_name in SETTINGS_WIDGETS:
+            widget = getattr(getattr(window, panel_name, None), widget_name, None)
+            signal = _change_signal(widget) if widget is not None else None
+            if signal is not None:
+                signal.connect(self._on_setting_changed)
         self.update()
 
     # ------------------------------------------------------------------
@@ -78,6 +113,10 @@ class DocumentTitle:
 
     def mark_modified(self, *_):
         self.window.setWindowModified(True)
+
+    def _on_setting_changed(self, *_):
+        if not self._applying:
+            self.mark_modified()
 
     def set_document(self, name: str, modified: bool = False):
         self.name = name or ""
@@ -99,12 +138,25 @@ class DocumentTitle:
 
         setattr(self.window, name, wrapped)
 
+    def _wrap_apply_settings(self):
+        original = getattr(self.window, "_apply_settings", None)
+        if original is None:
+            return
+
+        def apply_settings(*args, **kwargs):
+            self._applying += 1
+            try:
+                return original(*args, **kwargs)
+            finally:
+                self._applying -= 1
+
+        self.window._apply_settings = apply_settings
+
     def _wrap_session(self):
         window = self.window
         saved = getattr(window, "_on_session_saved", None)
         loaded = getattr(window, "_on_session_loaded", None)
-        start = getattr(window, "_start_restore", None)
-        if saved is None or loaded is None or start is None:
+        if saved is None or loaded is None:
             log.warning("セッションの保存・復元の処理が見つからないため、題名を更新しません")
             return
 
@@ -114,19 +166,20 @@ class DocumentTitle:
                 self.set_document(session_name(info.get("folder"), self.autosave_dir))
             return value
 
-        def start_restore(folder, *args, **kwargs):
-            self._restoring = folder
-            return start(folder, *args, **kwargs)
-
         def on_loaded(data, *args, **kwargs):
-            value = loaded(data, *args, **kwargs)
+            # 元コードは _apply_settings を呼んでから一覧を作り直す。その間の変更は印にしない
+            self._applying += 1
+            try:
+                value = loaded(data, *args, **kwargs)
+            finally:
+                self._applying -= 1
             if data:
-                self.set_document(session_name(self._restoring, self.autosave_dir))
-            self._restoring = None
+                # 名前は復元した処理の結果から取る (開始時に覚えると、処理中に別の
+                # セッションを開こうとして断られたときに名前がずれる)
+                self.set_document(session_name(data.get("folder"), self.autosave_dir))
             return value
 
         window._on_session_saved = on_saved
-        window._start_restore = start_restore
         window._on_session_loaded = on_loaded
 
 

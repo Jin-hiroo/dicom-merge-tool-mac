@@ -16,11 +16,23 @@ Branch `fusion/viewbar`. Module: `macos/view_bar.py` (`install_view_bar(window)`
 - The 3D QVTK widget is never re-parented (on macOS that recreates the native view). Layouts only show / hide parts of upstream's central splitter.
 - Lifetime: the bar holds the main window through a weak reference, its event filter / redraw are no-ops after `detach`, and on close it drops QVTK's `parent.destroyed -> close` connection after `close_viewer` already finalized the render window. Without this, a closed window collected by Python's cyclic GC ran QVTK `closeEvent` on a wrapper whose attributes were already cleared (infinite `__getattr__` recursion), which PyQt turns into a process abort (0xC0000409). Seen in tests; would also have been possible at app exit.
 
+## Codex review (commit 750e163) and fixes
+
+1. Launcher GUI self-test expected the old FlowLayout toolbar: self-test now checks the bar when it is installed (launcher.py, small change). `launcher.py --self-test` passes.
+2. Layout restore rendered VTK before `show()` / `initialize()`: the bar and layouts now render only after VTK is initialized.
+3. Quad slices did not share slice positions with the main 2D view: slice sliders are now linked both ways per axis.
+4. VTK's W / S keys changed actors without updating the style menu: the bar re-reads the actor representation after key presses.
+5. Without a ViewCube, hiding the toolbar removed the fallback view buttons: the bar is not installed when the ViewCube is missing.
+6. A late install failure left upstream controls in popovers: controls are moved into popovers last, so a failure leaves them in the toolbar.
+7. A right press on the bar during a left drag swallowed the left release: swallowing is now tracked per button, and presses during a drag started outside go to VTK.
+
+Each fix has a regression test.
+
 ## Tests
 
-- `tests/test_view_bar.py`: 14 tests (pure layout math, painting, VTK image flip, toolbar replacement, click handling, display style, layouts + persistence, quad following upstream calls, shortcut clashes). GUI tests delete their windows deterministically after each test.
+- `tests/test_view_bar.py`: 20 tests (pure layout math, painting, VTK image flip, toolbar replacement, click handling, display style, layouts + persistence, quad following upstream calls, shortcut clashes). GUI tests delete their windows deterministically after each test.
 - `tests/test_view_cube.py::test_late_install_failure_is_rolled_back` now also disables `install_view_bar` (it counts renderers).
-- Full suite: 92 passed, 2 known Windows-only failures in `test_updater.py`.
+- Full suite: 98 passed, 2 known Windows-only failures in `test_updater.py`.
 
 ## Left / not verified
 

@@ -301,3 +301,94 @@ def test_layout_shortcuts_do_not_clash(qapp):
     menus = [a.text() for a in window.menuBar().actions()]
     assert "表示" in menus
     window.close()
+
+
+def _mouse(kind, pos, button, buttons):
+    return QtGui.QMouseEvent(kind, QtCore.QPointF(pos), button, buttons, QtCore.Qt.NoModifier)
+
+
+@needs_screen
+def test_drag_started_outside_keeps_its_release(qapp):
+    """外で回転を始めてからバーの上で別のボタンを押しても、回転の終わりは VTK に届く。"""
+    window = _window()
+    bar = window.view_bar
+    bar.layout_bar()
+    on_bar = bar.item_rect("fixed").center()
+    L, R = QtCore.Qt.LeftButton, QtCore.Qt.RightButton
+    press = QtCore.QEvent.MouseButtonPress
+    release = QtCore.QEvent.MouseButtonRelease
+    assert bar.eventFilter(bar.interactor, _mouse(press, QtCore.QPoint(20, 20), L, L)) is False
+    assert bar.eventFilter(bar.interactor, _mouse(press, on_bar, R, L | R)) is False
+    assert bar.eventFilter(bar.interactor, _mouse(release, on_bar, R, L)) is False
+    assert bar.eventFilter(bar.interactor, _mouse(release, on_bar, L, QtCore.Qt.NoButton)) is False
+    assert window.show_fixed.isChecked()
+    window.close()
+
+
+@needs_screen
+def test_vtk_key_style_change_updates_menu(qapp):
+    window = _window()
+    bar = window.view_bar
+    window.viewer3d.set_surface("fixed", _surface())
+    window.viewer3d._actors["fixed"].GetProperty().SetRepresentationToWireframe()   # VTK の W
+    bar._sync_style_from_actors()
+    assert bar.style == view_bar.STYLE_WIREFRAME
+    assert bar.style_actions[view_bar.STYLE_WIREFRAME].isChecked()
+    window.close()
+
+
+@needs_screen
+def test_no_render_before_vtk_initialize(qapp):
+    """表示前 (元コードが initialize を呼ぶ前) にはバーもレイアウトも 3D を描かない。"""
+    window = _window()
+    calls = []
+    window.viewer3d.interactor.GetRenderWindow().AddObserver(
+        "StartEvent", lambda *_: calls.append(1))
+    window.view_bar.layouts.set_layout(LAYOUT_3D)
+    window.view_bar.redraw()
+    window.view_bar.set_style(view_bar.STYLE_POINTS)
+    assert calls == []
+    window.close()
+
+
+@needs_screen
+def test_quad_slices_share_slice_positions(qapp):
+    window = _window()
+    layouts = window.view_bar.layouts
+    main = window.viewer2d._sliders
+    for view in layouts.quad:
+        for axis, slider in view._sliders.items():
+            main[axis].setValue(88)
+            assert slider.value() == 88
+            slider.setValue(12)
+            assert main[axis].value() == 12
+    window.close()
+
+
+@needs_screen
+def test_no_bar_without_view_cube(qapp, monkeypatch):
+    """ビューキューブが無いときは元のツールバー (視点のボタンつき) を残す。"""
+    import mac_window
+    monkeypatch.setattr(mac_window, "install_view_cube", lambda _viewer: None)
+    window = mac_window.MacMainWindow()
+    _windows.append(window)
+    assert window.view_bar is None
+    front = next(b for b in window.findChildren(QtWidgets.QPushButton) if b.text() == "前")
+    assert front.isVisibleTo(window)
+    window.close()
+
+
+@needs_screen
+def test_late_failure_leaves_controls_in_toolbar(qapp, monkeypatch):
+    import mac_window
+
+    def boom(self):
+        raise RuntimeError("late failure")
+    monkeypatch.setattr(view_bar.ViewBar, "_make_actor", boom)
+    window = mac_window.MacMainWindow()
+    _windows.append(window)
+    assert window.view_bar is None
+    row = view_bar._toolbar_row(window)
+    for name in ("clip_check", "clip_slider", "moving_opacity"):
+        assert row.isAncestorOf(getattr(window, name))
+    window.close()

@@ -15,6 +15,10 @@
 - 下の 2D 断面でも同じように 2 点をクリックすると、その断面上の距離を出す。
   断面の画像の各画素が何 mm かは、元コードが断面を切り出す範囲と画像の大きさから求める。
   計測はそれを測った断面 (向きと位置) を表示しているときだけ出す
+- 4 分割 (view_bar.py) の 3 つの断面でも同じように測れる。計測は断面の上の mm の
+  座標で持つので、レイアウトを替えても消えず、同じ断面を出しているキャンバスに出る
+  (4 分割の Axial で測ったものは、3D + 断面の Axial のタブで同じ位置を出せば見える)。
+  Esc と「計測を消す」は、どのキャンバスの計測も消す
 
 名前付きビュー
 - ビューキューブの下のカメラのボタン (または表示メニュー) から、いまの 3D の視点に
@@ -945,20 +949,29 @@ class Measure3D:
 class _SliceOverlay(QtWidgets.QWidget):
     """断面の画像の上に重ねて計測を描く、透明でクリックを通す部品。"""
 
-    def __init__(self, owner: "Measure2D", axis: int, canvas: QtWidgets.QLabel):
+    def __init__(self, owner: "Measure2D", key, canvas: QtWidgets.QLabel):
         super().__init__(canvas)
         self.owner = owner
-        self.axis = axis
+        self.key = key
         self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.setAttribute(QtCore.Qt.WA_NoSystemBackground)
         self.setGeometry(canvas.rect())
 
     def paintEvent(self, _event):                      # noqa: N802
-        self.owner.paint(self, self.axis)
+        self.owner.paint(self, self.key)
 
 
 class Measure2D(QtCore.QObject):
-    """下の 2D 断面 (元コードの Viewer2D) で 2 点の距離を測る。"""
+    """2D 断面 (元コードの Viewer2D と、4 分割の断面) で 2 点の距離を測る。
+
+    断面の画像 (キャンバス) ごとに、キーで見分ける。元の viewer2d のキャンバスは
+    軸の番号 (0, 1, 2)、あとから足したもの (4 分割) は (名前, 軸) をキーにする。
+    計測は断面の上の mm の座標 (軸、断面の位置、面内の 2 点) で持つので、どの
+    キャンバスで測ったかによらず、同じ断面 (向きと位置) を出しているキャンバスには
+    すべて出る。4 分割の Axial で測った計測は、3D + 断面に戻して同じ断面を出せば
+    そこにも出る (逆も同じ)。別の断面に動かすと出さず、戻すとまた出る。
+    画素が何 mm かは、キャンバスごとに、その画像を描いた Viewer2D の範囲から求める。
+    """
 
     def __init__(self, viewer2d):
         super().__init__(viewer2d)
@@ -967,76 +980,136 @@ class Measure2D(QtCore.QObject):
         self.on_change = None
         self.measurements: list[dict] = []
         self.pending: dict | None = None
-        self.cursor_at: tuple[int, QtCore.QPointF] | None = None
-        self.canvases = dict(viewer2d._canvases)
-        self.sliders = dict(viewer2d._sliders)
-        self.overlays = {}
+        self.cursor_at: tuple[object, QtCore.QPointF] | None = None
+        self.canvases: dict = {}
+        self.sliders: dict = {}
+        self.axes: dict = {}               # キー -> 断面の軸
+        self.viewers: dict = {}            # キー -> その画像を描く Viewer2D
+        self.overlays: dict = {}
         # 画像ごとの (断面の位置, 面内の範囲, 幅, 高さ)。画像を置いたときに覚える。
         # 元コードは描き直しに失敗すると前の画像を残すので、今のボリュームから
         # 計算し直すと、残った画像と食い違う
-        self.geometry: dict[int, tuple | None] = {}
+        self.geometry: dict = {}
+        self._detached = False
+        self.add_viewer(viewer2d)
+
+    def add_viewer(self, viewer, name=None, axes=None) -> list:
+        """Viewer2D のキャンバスで測れるようにする。足したキャンバスのキーを返す。
+
+        name を付けると (name, 軸) をキーにする (元の viewer2d と見分けるため)。
+        axes を渡すと、その軸のキャンバスだけを使う (4 分割の断面は 1 面しか描かない)。
+        """
         ref = weakref.ref(self)
-        for axis, canvas in self.canvases.items():
-            self.overlays[axis] = _SliceOverlay(self, axis, canvas)
-            self.overlays[axis].show()
+        keys = []
+        for axis, canvas in viewer._canvases.items():
+            if axes is not None and axis not in axes:
+                continue
+            key = axis if name is None else (name, axis)
+            if key in self.canvases:
+                raise ValueError(f"キャンバス {key!r} はもう足してあります")
+            self.canvases[key] = canvas
+            self.sliders[key] = viewer._sliders[axis]
+            self.axes[key] = axis
+            self.viewers[key] = viewer
+            self.overlays[key] = _SliceOverlay(self, key, canvas)
+            self.overlays[key].show()
             canvas.installEventFilter(self)
-            canvas.set_image = self._wrap_set_image(ref, axis, canvas.set_image)
+            canvas.set_image = self._wrap_set_image(ref, key, canvas.set_image)
+            if self.active:
+                canvas.setMouseTracking(True)
+                canvas.setCursor(QtCore.Qt.CrossCursor)
+            keys.append(key)
+        mine = tuple(keys)
+
         # ボリュームが替わったら (別のシリーズ、セッションの読み込み) 計測は意味を失う
-        set_volumes, clear = viewer2d.set_volumes, viewer2d.clear
+        set_volumes, clear = viewer.set_volumes, viewer.clear
 
         def wrapped_set_volumes(fixed, moving, *args, **kwargs):
             tool = ref()
-            if tool is not None and (fixed is not getattr(tool.viewer, "_fixed", None)
-                                     or moving is not getattr(tool.viewer, "_moving", None)):
+            if tool is not None and not tool._detached \
+                    and (fixed is not getattr(viewer, "_fixed", None)
+                         or moving is not getattr(viewer, "_moving", None)):
                 tool.clear()
                 # 今ある画像は前のボリュームのもの。描き直しに失敗するとそのまま残るので、
                 # 新しい画像が置かれるまで測れないようにする (別のシリーズどうしを結ばない)
-                tool.geometry = {}
+                for key in mine:
+                    tool.geometry.pop(key, None)
             return set_volumes(fixed, moving, *args, **kwargs)
 
         def wrapped_clear(*args, **kwargs):
             tool = ref()
-            if tool is not None:
+            if tool is not None and not tool._detached:
                 tool.clear()
             return clear(*args, **kwargs)
 
-        viewer2d.set_volumes = wrapped_set_volumes
-        viewer2d.clear = wrapped_clear
+        viewer.set_volumes = wrapped_set_volumes
+        viewer.clear = wrapped_clear
+        return keys
+
+    def detach(self):
+        """キャンバスから外す (ウィンドウを閉じるとき)。
+
+        閉じる途中で部品が先に消えても、残ったキャンバスのイベントや描画が
+        消えた部品に触らないようにする (PyQt の例外はアプリごと落とす)。
+        """
+        if self._detached:
+            return
+        self._detached = True
+        self.measurements = []
+        self.pending = None
+        self.cursor_at = None
+        for key, canvas in list(self.canvases.items()):
+            try:
+                canvas.removeEventFilter(self)
+                canvas.setMouseTracking(False)
+                canvas.unsetCursor()
+            except RuntimeError:                       # もう消えた部品
+                pass
+            try:
+                self.overlays[key].hide()
+            except RuntimeError:
+                pass
+        self.canvases, self.sliders, self.axes, self.viewers = {}, {}, {}, {}
+        self.overlays, self.geometry = {}, {}
+        self.on_change = None
 
     @staticmethod
-    def _wrap_set_image(ref, axis: int, original):
+    def _wrap_set_image(ref, key, original):
         def set_image(image, *args, **kwargs):
             tool = ref()
-            if tool is not None:
-                tool._remember(axis, image)
+            if tool is not None and not tool._detached:
+                tool._remember(key, image)
             return original(image, *args, **kwargs)
         return set_image
 
-    def _remember(self, axis: int, image):
+    def _remember(self, key, image):
         """元コードの refresh() が置こうとしている画像の、断面での位置と範囲を覚える。"""
         from app.core import resample
-        self.geometry[axis] = None
+        if key not in self.canvases:
+            return
+        self.geometry[key] = None
         if image is None or image.isNull():
             return
         try:
-            bounds = getattr(self.viewer, "_bounds", None)
+            bounds = getattr(self.viewers[key], "_bounds", None)
             if bounds is None:
                 return
-            frac = self.sliders[axis].value() / 100.0
+            axis = self.axes[key]
+            frac = self.sliders[key].value() / 100.0
             position = float(bounds[0][axis] + (bounds[1][axis] - bounds[0][axis]) * frac)
-            self.geometry[axis] = (position, resample.plane_extent(bounds, axis),
-                                   image.width(), image.height())
+            self.geometry[key] = (position, resample.plane_extent(bounds, axis),
+                                  image.width(), image.height())
         except Exception:                              # noqa: BLE001
             log.debug("断面の位置を覚えられませんでした", exc_info=True)
 
     # -- 断面と画像の対応 -----------------------------------------------------
-    def slice_info(self, axis: int):
+    def slice_info(self, key):
         """(断面の位置 mm, 面内の範囲, 画像の幅, 高さ)。表示していなければ None。"""
-        canvas = self.canvases.get(axis)
+        canvas = self.canvases.get(key)
         image = getattr(canvas, "_pixmap", None)
         if canvas is None or image is None or image.isNull():
             return None
-        info = self.geometry.get(axis)
+        info = self.geometry.get(key)
         if info is None or (info[2], info[3]) != (image.width(), image.height()):
             return None
         return info
@@ -1044,7 +1117,7 @@ class Measure2D(QtCore.QObject):
     @staticmethod
     def image_rect(canvas: QtWidgets.QLabel) -> QtCore.QRectF | None:
         """画像が実際に描かれている四角 (QLabel は縮めた画像を真ん中に置く)。"""
-        shown = canvas.pixmap()
+        shown = canvas.pixmap() if canvas is not None else None
         if shown is None or shown.isNull():
             return None
         size = QtCore.QSizeF(shown.size()) / max(shown.devicePixelRatioF(), 1e-6)
@@ -1053,9 +1126,9 @@ class Measure2D(QtCore.QObject):
                              area.center().y() - size.height() / 2,
                              size.width(), size.height())
 
-    def to_plane(self, axis: int, pos: QtCore.QPointF):
-        info = self.slice_info(axis)
-        rect = self.image_rect(self.canvases[axis])
+    def to_plane(self, key, pos: QtCore.QPointF):
+        info = self.slice_info(key)
+        rect = self.image_rect(self.canvases.get(key))
         if info is None or rect is None or not rect.contains(pos):
             return None
         position, extent, w, h = info
@@ -1063,9 +1136,9 @@ class Measure2D(QtCore.QObject):
         fy = (pos.y() - rect.y()) / rect.height()
         return position, canvas_to_plane(fx, fy, w, h, extent)
 
-    def to_canvas(self, axis: int, uv, info=None, rect=None) -> QtCore.QPointF | None:
-        info = info or self.slice_info(axis)
-        rect = rect or self.image_rect(self.canvases[axis])
+    def to_canvas(self, key, uv, info=None, rect=None) -> QtCore.QPointF | None:
+        info = info or self.slice_info(key)
+        rect = rect or self.image_rect(self.canvases.get(key))
         if info is None or rect is None:
             return None
         _, extent, w, h = info
@@ -1094,10 +1167,11 @@ class Measure2D(QtCore.QObject):
         if self.on_change is not None:
             self.on_change()
 
-    def click(self, axis: int, pos: QtCore.QPointF) -> bool:
-        hit = self.to_plane(axis, pos)
+    def click(self, key, pos: QtCore.QPointF) -> bool:
+        hit = self.to_plane(key, pos)
         if hit is None:
             return False
+        axis = self.axes[key]
         position, uv = hit
         if self.pending is None or self.pending["axis"] != axis \
                 or abs(self.pending["position"] - position) > POSITION_TOL:
@@ -1116,32 +1190,33 @@ class Measure2D(QtCore.QObject):
             overlay.update()
 
     def eventFilter(self, obj, event):                 # noqa: N802
-        axis = next((a for a, c in self.canvases.items() if c is obj), None)
-        if axis is None:
+        key = next((k for k, c in self.canvases.items() if c is obj), None)
+        if key is None:
             return False
         kind = event.type()
         if kind == QtCore.QEvent.Resize:
-            self.overlays[axis].setGeometry(obj.rect())
+            self.overlays[key].setGeometry(obj.rect())
         elif not self.active:
             return False
         elif kind == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
-            self.click(axis, QtCore.QPointF(event.pos()))
+            self.click(key, QtCore.QPointF(event.pos()))
             return True
         elif kind == QtCore.QEvent.MouseMove:
-            self.cursor_at = (axis, QtCore.QPointF(event.pos()))
+            self.cursor_at = (key, QtCore.QPointF(event.pos()))
             if self.pending is not None:
-                self.overlays[axis].update()
+                self.overlays[key].update()
         elif kind == QtCore.QEvent.Leave:
             self.cursor_at = None
-            self.overlays[axis].update()
+            self.overlays[key].update()
         return False
 
     # -- 描く -----------------------------------------------------------------
-    def paint(self, widget: QtWidgets.QWidget, axis: int):
-        info = self.slice_info(axis)
-        rect = self.image_rect(self.canvases[axis])
+    def paint(self, widget: QtWidgets.QWidget, key):
+        info = self.slice_info(key)
+        rect = self.image_rect(self.canvases.get(key))
         if info is None or rect is None or (not self.measurements and self.pending is None):
             return
+        axis = self.axes[key]
         position = info[0]
         here = [m for m in self.measurements
                 if m["axis"] == axis and abs(m["position"] - position) <= POSITION_TOL]
@@ -1155,15 +1230,15 @@ class Measure2D(QtCore.QObject):
         p.setClipRect(rect)
         segments = []
         for m in here:
-            a = self.to_canvas(axis, m["a"], info, rect)
-            b = self.to_canvas(axis, m["b"], info, rect)
+            a = self.to_canvas(key, m["a"], info, rect)
+            b = self.to_canvas(key, m["b"], info, rect)
             dist = math.hypot(m["b"][0] - m["a"][0], m["b"][1] - m["a"][1])
             segments.append((a, b, format_mm(dist)))
         ends = [q for a, b, _ in segments for q in (a, b)]
         if pending is not None:
-            start = self.to_canvas(axis, pending["a"], info, rect)
+            start = self.to_canvas(key, pending["a"], info, rect)
             ends.append(start)
-            if self.cursor_at is not None and self.cursor_at[0] == axis:
+            if self.cursor_at is not None and self.cursor_at[0] == key:
                 p.setPen(QtGui.QPen(QtGui.QColor(MEASURE_COLOR), 1.5, QtCore.Qt.DashLine))
                 p.drawLine(start, self.cursor_at[1])
         for width, color in ((LINE_WIDTH + 2.5, OUTLINE_COLOR), (LINE_WIDTH, MEASURE_COLOR)):
@@ -1346,6 +1421,8 @@ class MeasureController(QtCore.QObject):
     def close(self):
         self.action.setChecked(False)
         self.tool3d.detach()
+        if self.tool2d is not None:
+            self.tool2d.detach()
 
 
 def install_measure(window) -> MeasureController | None:

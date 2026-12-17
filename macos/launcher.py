@@ -217,6 +217,7 @@ def _gui_self_test():
     _check(str(qapp.property(THEME_PROPERTY)).lower() == "fusion"
            and window.merge_panel.merge_btn.property("primary") is True,
            "暗い配色の仕上げ (Fusion・強調ボタン) が効いている")
+    _check(getattr(window, "timeline", None) is not None, "ウィンドウの下に操作の履歴の帯がある")
     titles = [a.text() for m in window.menuBar().findChildren(QtWidgets.QMenu)
               for a in m.actions()]
     _check("アップデートを確認…" in titles and "head3Dv1 について" in titles,

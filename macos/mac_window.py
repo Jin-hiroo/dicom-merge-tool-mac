@@ -30,6 +30,7 @@
    浮かべた小さなバーにまとめ、画面レイアウト (3D のみ / 3D + 断面 / 断面のみ /
    4 分割) を切り替えられるようにする (view_bar.py)。バーが作れなければ元の
    ツールバーを折り返して使う (1.)。
+7. ウィンドウの下 (進捗の行の上) に操作の履歴の帯を置く (timeline.py)。
 """
 from __future__ import annotations
 
@@ -46,6 +47,7 @@ from mac_style import (apply_app_theme, hide_collapsed_frame, mark_primary_butto
                        match_view_background)
 from series_browser import install_series_browser
 from series_view import SeriesView
+from timeline import install_timeline
 from updater_ui import install_update_action
 from view_bar import install_view_bar
 from view_cube import install_view_cube
@@ -264,5 +266,6 @@ class MacMainWindow(MainWindow):
         match_view_background(self.viewer3d)
         self.workflow_steps = install_workflow_steps(self)
         self.document_title = install_document_title(self)
+        self.timeline = install_timeline(self)
         fit_to_screen(self)
         install_update_action(self)

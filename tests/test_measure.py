@@ -645,4 +645,169 @@ def test_named_view_edits_mark_the_document_modified(qapp, scope):
     window.setWindowModified(False)
     window.timeline.clear()
     assert window.isWindowModified()
+
+
+def _quad_window(qapp, spacing=(1.0, 2.0, 3.0)):
+    """4 分割にして、間隔が軸ごとに違うボリュームを出したウィンドウ。"""
+    from app.core.volume import Volume
+    window = _window(qapp)
+    layouts = window.view_bar.layouts
+    vol = Volume(np.full((40, 40, 40), 1000, np.int16), spacing, (0.0, 0.0, 0.0), np.eye(3))
+    window.viewer2d.set_volumes(vol, None, 300)
+    layouts.set_layout("quad")
+    qapp.processEvents()
+    return window, layouts
+
+
+def _quad_canvas(layouts, axis):
+    from app.ui.viewer2d import PLANES
+    view = next(v for v in layouts.quad if PLANES[v.plane][1] == axis)
+    return view._canvases[axis]
+
+
+def test_quad_slices_measure_with_their_own_geometry(qapp, scope):
+    """4 分割の 3 つの断面でも測れる。mm は、その断面の向きの間隔から求める。"""
+    from PyQt5.QtTest import QTest
+    window, layouts = _quad_window(qapp)
+    m = window.measure
+    tool = m.tool2d
+    keys = {("quad", axis) for axis in range(3)}
+    assert keys <= set(tool.canvases)
+    for axis in range(3):
+        assert tool.canvases[("quad", axis)] is _quad_canvas(layouts, axis)
+        assert tool.slice_info(("quad", axis)) is not None
+
+    m.action.setChecked(True)
+    # 本物のマウスの経路 (キャンバスのイベントフィルタ) で 2 点を置く
+    canvas = _quad_canvas(layouts, 0)                         # Sagittal: u = y, v = z
+    key = ("quad", 0)
+    rect = tool.image_rect(canvas)
+    assert rect is not None and rect.width() > 4 and rect.height() > 4
+    QTest.mouseClick(canvas, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                     rect.center().toPoint() - QtCore.QPoint(2, 0))
+    assert tool.pending is not None and tool.pending["axis"] == 0
+    QTest.mouseClick(canvas, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                     rect.center().toPoint() + QtCore.QPoint(2, 0))
+    assert len(tool.measurements) == 1 and m.clear_action.isEnabled()
+
+    # 上の端の画素の中心から下の端まで: z の範囲 (40 画素 x 3 mm の中心どうし) = 117 mm
+    h = canvas._pixmap.height()
+    top = QtCore.QPointF(rect.center().x(), rect.y() + rect.height() * 0.5 / h)
+    bottom = QtCore.QPointF(rect.center().x(), rect.y() + rect.height() * (1 - 0.5 / h))
+    assert tool.click(key, top) and tool.click(key, bottom)
+    meas = tool.measurements[-1]
+    assert np.hypot(meas["b"][0] - meas["a"][0], meas["b"][1] - meas["a"][1]) \
+        == pytest.approx(117.0, abs=1e-6)
+    # Axial では横 (x) が 39 mm
+    canvas = _quad_canvas(layouts, 2)
+    rect = tool.image_rect(canvas)
+    w = canvas._pixmap.width()
+    left = QtCore.QPointF(rect.x() + rect.width() * 0.5 / w, rect.center().y())
+    right = QtCore.QPointF(rect.x() + rect.width() * (1 - 0.5 / w), rect.center().y())
+    assert tool.click(("quad", 2), left) and tool.click(("quad", 2), right)
+    meas = tool.measurements[-1]
+    assert np.hypot(meas["b"][0] - meas["a"][0], meas["b"][1] - meas["a"][1]) \
+        == pytest.approx(39.0, abs=1e-6)
+    for axis in range(3):
+        tool.overlays[("quad", axis)].grab()                  # 描ける (例外を出さない)
+
+    # Esc で終えると 4 分割の計測も消える
+    m.escape.activated.emit()
+    assert tool.measurements == [] and tool.pending is None
+    assert not m.clear_action.isEnabled()
+    _close(window)
+
+
+def test_quad_measurements_carry_across_layouts_and_clear(qapp, scope):
+    """計測は断面の mm で持つので、レイアウトを替えても同じ断面のキャンバスに出る。"""
+    window, layouts = _quad_window(qapp)
+    m = window.measure
+    tool = m.tool2d
+    m.action.setChecked(True)
+    key = ("quad", 2)
+    rect = tool.image_rect(_quad_canvas(layouts, 2))
+    tool.click(key, rect.center())
+    tool.click(key, QtCore.QPointF(rect.center().x() + 10, rect.center().y()))
+    assert len(tool.measurements) == 1
+    meas = tool.measurements[0]
+
+    # 3D + 断面に戻すと、元の viewer2d の Axial が同じ断面を出し、計測もそこに出る
+    layouts.set_layout("split")
+    window.viewer2d.tabs.setCurrentIndex(0)
+    qapp.processEvents()
+    assert len(tool.measurements) == 1
+    info = tool.slice_info(2)
+    assert info is not None and abs(info[0] - meas["position"]) <= measure.POSITION_TOL
+    a = tool.to_canvas(2, meas["a"])
+    b = tool.to_canvas(2, meas["b"])
+    assert a is not None and b is not None and b.x() > a.x()
+
+    # 4 分割で 1 点目だけ置き、「計測を消す」でどれも消える
+    layouts.set_layout("quad")
+    tool.click(("quad", 1), tool.image_rect(_quad_canvas(layouts, 1)).center())
+    assert tool.pending is not None
+    m.clear_action.trigger()
+    assert tool.measurements == [] and tool.pending is None
+    _close(window)
+
+
+def test_quad_volume_change_clears_and_waits_for_new_image(qapp, scope):
+    """別のボリュームに替えたら、4 分割の断面も新しい画像が来るまで測れない。"""
+    from app.core.volume import Volume
+    window, layouts = _quad_window(qapp)
+    tool = window.measure.tool2d
+    window.measure.action.setChecked(True)
+    key = ("quad", 2)
+    rect = tool.image_rect(_quad_canvas(layouts, 2))
+    tool.click(key, rect.center())
+    layouts.set_layout("split")                               # 4 分割は描かなくなる
+    other = Volume(np.full((40, 40, 40), 1000, np.int16), (4.0, 4.0, 4.0), (0.0, 0.0, 0.0),
+                   np.eye(3))
+    window.viewer2d.set_volumes(other, None, 300)
+    assert tool.pending is None
+    assert tool.slice_info(key) is None                       # 前のボリュームの絵が残っている
+    assert not tool.click(key, rect.center())
+    layouts.set_layout("quad")                                # 出し直すと描き直して測れる
+    assert tool.slice_info(key) is not None
+    _close(window)
+
+
+def test_close_detaches_from_quad_canvases(qapp, scope):
+    window, layouts = _quad_window(qapp)
+    m = window.measure
+    tool = m.tool2d
+    canvases = [tool.canvases[("quad", axis)] for axis in range(3)]
+    m.action.setChecked(True)
+    window.close()
+    assert tool.canvases == {} and tool.overlays == {}
+    # 閉じた後に届いたイベントや描き直しで、外した計測に触れない
+    from PyQt5.QtTest import QTest
+    for canvas in canvases:
+        QTest.mouseClick(canvas, QtCore.Qt.LeftButton)
+        canvas.resize(canvas.width() + 3, canvas.height())
+        assert not canvas.hasMouseTracking()
+    window.viewer2d.clear()
+    assert tool.measurements == [] and tool.pending is None
+    _close(window)
+
+
+def test_destroyed_quad_slice_is_forgotten(qapp, scope):
+    """4 分割の断面が先に消えても、ほかのキャンバスの操作や閉じるときに落ちない。"""
+    from PyQt5 import sip
+    from PyQt5.QtTest import QTest
+    window, layouts = _quad_window(qapp)
+    m = window.measure
+    tool = m.tool2d
+    m.action.setChecked(True)
+    view = next(v for v in layouts.quad if ("quad", 2) in tool.canvases
+                and v._canvases.get(2) is tool.canvases[("quad", 2)])
+    sip.delete(view)
+    assert ("quad", 2) not in tool.canvases and ("quad", 2) not in tool.overlays
+    # 残った断面のクリックは、すべての重ねた部品を描き直す
+    canvas = _quad_canvas(layouts, 1)
+    QTest.mouseClick(canvas, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                     tool.image_rect(canvas).center().toPoint())
+    assert tool.pending is not None
+    window.close()
+    assert tool.canvases == {}
     _close(window)

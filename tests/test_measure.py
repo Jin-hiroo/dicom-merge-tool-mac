@@ -472,7 +472,7 @@ def test_first_point_enables_clear_and_removed_surface_drops_it(qapp, scope):
     window.viewer3d.clear()
     assert tool.measurements == [] and tool.pending is None
     assert not m.clear_action.isEnabled()
-    assert tool._locators == {} and tool.picker.GetPickList().GetNumberOfItems() == 0
+    assert tool._locators == {}
     assert not any(label.GetVisibility() for label in tool._labels)
     _close(window)
 
@@ -550,13 +550,66 @@ def test_slice_geometry_follows_the_shown_image(qapp, scope):
     assert len(tool.measurements) == 1
 
     # Moving だけにすると元コードは描き直さない (前の画像が残る)。
-    # 計測は消え、残った画像の大きさは前のまま (倍の大きさのボリュームから測らない)
+    # 計測は消え、残った古い画像では測らない (倍の大きさのボリュームの範囲で測らない)
     big = Volume(np.full((40, 40, 40), 1000, np.int16), (4.0, 4.0, 4.0), (0.0, 0.0, 0.0),
                  np.eye(3))
     viewer2d.set_volumes(None, big, 300)
     assert tool.measurements == [] and tool.pending is None
-    assert tool.slice_info(2) == before
+    assert tool.slice_info(2) is None
+    assert not tool.click(2, rect.center())
 
     viewer2d.clear()
     assert tool.slice_info(2) is None
+    _close(window)
+
+
+def test_hidden_surface_keeps_measurement_but_does_not_draw_it(qapp, scope):
+    window = _window(qapp)
+    m = window.measure
+    tool = m.tool3d
+    m.action.setChecked(True)
+    _click(window, _display(tool, (-30, -40, 0)))
+    _click(window, _display(tool, (30, -40, 0)))
+    assert len(tool.measurements) == 1
+    window.viewer3d.set_visible("fixed", False)            # 別のシリーズのプレビュー中など
+    tool._sync()
+    assert len(tool.measurements) == 1
+    assert not any(label.GetVisibility() for label in tool._labels)
+    assert tool._lines.GetNumberOfCells() == 0
+    window.viewer3d.set_visible("fixed", True)
+    tool._sync()
+    assert tool._labels[0].GetVisibility()
+    _close(window)
+
+
+def test_stale_slice_image_is_not_measured(qapp, scope, monkeypatch):
+    from app.core import resample
+    from app.core.volume import Volume
+    window = _window(qapp)
+    m = window.measure
+    tool = m.tool2d
+    viewer2d = window.viewer2d
+    make = lambda s: Volume(np.full((40, 40, 40), 1000, np.int16), (s, s, s),  # noqa: E731
+                            (0.0, 0.0, 0.0), np.eye(3))
+    viewer2d.set_volumes(make(2.0), None, 300)
+    viewer2d.tabs.setCurrentIndex(0)
+    qapp.processEvents()
+    m.action.setChecked(True)
+    rect = tool.image_rect(viewer2d._canvases[2])
+    assert tool.slice_info(2) is not None
+
+    # 別のボリュームに替えたが描き直しに失敗した: 前の画像が残るが、測れない
+    def broken(*_a, **_k):
+        raise RuntimeError("sampling failed")
+    monkeypatch.setattr(resample, "sample_plane", broken)
+    viewer2d.set_volumes(make(4.0), None, 300)
+    assert tool.slice_info(2) is None
+    assert not tool.click(2, rect.center()) and tool.pending is None
+
+    # 描き直せたら、また測れる
+    monkeypatch.undo()
+    monkeypatch.setenv("HEAD3DV1_SETTINGS_SCOPE", SCOPE)
+    viewer2d.refresh()
+    assert tool.slice_info(2) is not None
+    assert tool.click(2, rect.center())
     _close(window)

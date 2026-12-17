@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import weakref
 
 import numpy as np
 import vtk
@@ -120,10 +121,14 @@ def clean_camera(state) -> dict | None:
                for key in ("position", "focal_point", "view_up")}
         if any(len(v) != 3 or not all(math.isfinite(x) for x in v) for v in out.values()):
             return None
-        out["parallel_scale"] = float(state.get("parallel_scale", 1.0))
-        out["view_angle"] = float(state.get("view_angle", 30.0))
+        scale = float(state.get("parallel_scale", 1.0))
+        angle = float(state.get("view_angle", 30.0))
+        if not (math.isfinite(scale) and scale > 0 and math.isfinite(angle) and 0 < angle < 180):
+            return None
+        out["parallel_scale"] = scale
+        out["view_angle"] = angle
         return out
-    except (KeyError, TypeError, ValueError, AttributeError):
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         return None
 
 
@@ -407,6 +412,14 @@ class Measure3D:
         self.picker.SetTolerance(0.0005)
         self.picker.PickFromListOn()
 
+        # ボタンはイベントの処理を終えてから動かす (メニューを開くと閉じるまで戻らないため)。
+        # 3D ビューの子にして、ウィンドウと一緒に消えるようにする
+        self._button_timer = QtCore.QTimer(viewer3d)
+        self._button_timer.setSingleShot(True)
+        self._button_timer.setInterval(0)
+        self._button_timer.timeout.connect(self._fire_button)
+        self._queued_button = None
+
         self.timer = QtCore.QTimer(viewer3d)
         self.timer.setInterval(15)
         self.timer.timeout.connect(self._step)
@@ -457,6 +470,9 @@ class Measure3D:
     def detach(self):
         """3D ビューから外す (終了時、または作る途中で失敗したとき)。"""
         self.timer.stop()
+        self._button_timer.stop()
+        self._queued_button = None
+        self._release_picks()
         self._flight = None
         for obj, tag in self._observers:
             try:
@@ -506,6 +522,7 @@ class Measure3D:
 
     def _sync(self, *_):
         """ボタンの置き場所と、線・点・札の画面上の位置を描く前に決め直す。"""
+        self._prune()
         w, h = self.window.GetSize()
         if w <= 0 or h <= 0:
             return
@@ -616,7 +633,35 @@ class Measure3D:
         self.pending = None
         self._band.Initialize()
         self._band.Modified()
+        self._release_picks()
         self.viewer.render()
+        self._changed()
+
+    def _release_picks(self):
+        """拾う対象と面の索引を手放す (消えたメッシュを持ち続けないように)。"""
+        self.picker.InitializePickList()
+        self.picker.RemoveAllLocators()
+        self._locators = {}
+
+    def _alive(self, anchor: Anchor) -> bool:
+        return anchor.actor is None or self.viewer.renderer.HasViewProp(anchor.actor)
+
+    def _prune(self):
+        """サーフェスが消えた・作り直された (別のシリーズに替わった) 計測を捨てる。"""
+        keep = [(a, b) for a, b in self.measurements if self._alive(a) and self._alive(b)]
+        pending = self.pending if self.pending is None or self._alive(self.pending) else None
+        if len(keep) == len(self.measurements) and pending is self.pending:
+            if self._locators:
+                inputs = {id(a.GetMapper().GetInput()) for a in self._surface_actors()
+                          if a.GetMapper() is not None}
+                if any(key not in inputs for key in self._locators):
+                    self._release_picks()
+            return
+        self.measurements, self.pending = keep, pending
+        if pending is None:
+            self._band.Initialize()
+            self._band.Modified()
+        self._release_picks()
         self._changed()
 
     def _changed(self):
@@ -680,7 +725,7 @@ class Measure3D:
                 self.measurements.append((first, anchor))
             self._band.Initialize()
             self._band.Modified()
-            self._changed()
+        self._changed()
         self.viewer.render()
         return True
 
@@ -696,7 +741,17 @@ class Measure3D:
         x0, _, x1, _ = self.buttons.GetViewport()
         w, _ = self.window.GetSize()
         nx = (x - x0 * w) / max(1.0, (x1 - x0) * w)
-        return MEASURE if nx < 0.5 else VIEWS
+        span = BUTTON / (2 * BUTTON + BUTTON_GAP)
+        if nx <= span:
+            return MEASURE
+        if nx >= 1.0 - span:
+            return VIEWS
+        return None                    # 2 つのボタンのすき間
+
+    def _fire_button(self):
+        button, self._queued_button = self._queued_button, None
+        if button is not None and self.on_button is not None:
+            self.on_button(button)
 
     def _cube_hit(self, x: int, y: int) -> bool:
         try:
@@ -729,14 +784,16 @@ class Measure3D:
         if self._pressed_button is not None:
             button, self._pressed_button = self._pressed_button, None
             self._abort(self._release_tag, True)
-            if self.button_at(x, y) == button and self.on_button is not None:
-                # メニューを開くと、閉じるまでここに戻らない。イベントの処理を終えてから開く
-                QtCore.QTimer.singleShot(0, lambda b=button: self.on_button(b))
+            if self.button_at(x, y) == button:
+                self._queued_button = button
+                self._button_timer.start()
             return
         if self._press is not None and not self._dragging:
-            self._press = None
+            press, self._press = self._press, None
             self._abort(self._release_tag, True)
-            self.click(x, y)
+            # 動かした分の移動イベントが届かなかったときも、離した場所で見分ける
+            if math.hypot(x - press[0], y - press[1]) <= DRAG_PX * self._pixel_ratio():
+                self.click(x, y)
             return
         self._press = None
         self._dragging = False
@@ -746,13 +803,17 @@ class Measure3D:
 
     def _on_move(self, *_):
         x, y = self.interactor.GetEventPosition()
+        started = False
         if self._press is not None and not self._dragging:
             ratio = self._pixel_ratio()
             if math.hypot(x - self._press[0], y - self._press[1]) > DRAG_PX * ratio:
                 # クリックではなくドラッグだった: 元の回転をここから始める
                 self._dragging = True
                 self.style.OnLeftButtonDown()
-        if self._forward["MouseMoveEvent"]:
+                started = True
+        # ビューキューブがいれば、この移動はもう (回転の前に) 元に渡されている。
+        # 回転を始めた移動だけは、ここでもう一度渡して回し始める
+        if self._forward["MouseMoveEvent"] or started:
             self.style.OnMouseMove()
         busy = self.style.GetState() != 0
         self._set_hover_button(None if busy else self.button_at(x, y))
@@ -902,28 +963,72 @@ class Measure2D(QtCore.QObject):
         self.canvases = dict(viewer2d._canvases)
         self.sliders = dict(viewer2d._sliders)
         self.overlays = {}
+        # 画像ごとの (断面の位置, 面内の範囲, 幅, 高さ)。画像を置いたときに覚える。
+        # 元コードは描き直しに失敗すると前の画像を残すので、今のボリュームから
+        # 計算し直すと、残った画像と食い違う
+        self.geometry: dict[int, tuple | None] = {}
+        ref = weakref.ref(self)
         for axis, canvas in self.canvases.items():
             self.overlays[axis] = _SliceOverlay(self, axis, canvas)
             self.overlays[axis].show()
             canvas.installEventFilter(self)
+            canvas.set_image = self._wrap_set_image(ref, axis, canvas.set_image)
+        # ボリュームが替わったら (別のシリーズ、セッションの読み込み) 計測は意味を失う
+        set_volumes, clear = viewer2d.set_volumes, viewer2d.clear
+
+        def wrapped_set_volumes(fixed, moving, *args, **kwargs):
+            tool = ref()
+            if tool is not None and (fixed is not getattr(tool.viewer, "_fixed", None)
+                                     or moving is not getattr(tool.viewer, "_moving", None)):
+                tool.clear()
+            return set_volumes(fixed, moving, *args, **kwargs)
+
+        def wrapped_clear(*args, **kwargs):
+            tool = ref()
+            if tool is not None:
+                tool.clear()
+            return clear(*args, **kwargs)
+
+        viewer2d.set_volumes = wrapped_set_volumes
+        viewer2d.clear = wrapped_clear
+
+    @staticmethod
+    def _wrap_set_image(ref, axis: int, original):
+        def set_image(image, *args, **kwargs):
+            tool = ref()
+            if tool is not None:
+                tool._remember(axis, image)
+            return original(image, *args, **kwargs)
+        return set_image
+
+    def _remember(self, axis: int, image):
+        """元コードの refresh() が置こうとしている画像の、断面での位置と範囲を覚える。"""
+        from app.core import resample
+        self.geometry[axis] = None
+        if image is None or image.isNull():
+            return
+        try:
+            bounds = getattr(self.viewer, "_bounds", None)
+            if bounds is None:
+                return
+            frac = self.sliders[axis].value() / 100.0
+            position = float(bounds[0][axis] + (bounds[1][axis] - bounds[0][axis]) * frac)
+            self.geometry[axis] = (position, resample.plane_extent(bounds, axis),
+                                   image.width(), image.height())
+        except Exception:                              # noqa: BLE001
+            log.debug("断面の位置を覚えられませんでした", exc_info=True)
 
     # -- 断面と画像の対応 -----------------------------------------------------
     def slice_info(self, axis: int):
         """(断面の位置 mm, 面内の範囲, 画像の幅, 高さ)。表示していなければ None。"""
-        from app.core import resample
         canvas = self.canvases.get(axis)
         image = getattr(canvas, "_pixmap", None)
         if canvas is None or image is None or image.isNull():
             return None
-        try:
-            bounds = self.viewer._combined_bounds()
-        except Exception:                              # noqa: BLE001
+        info = self.geometry.get(axis)
+        if info is None or (info[2], info[3]) != (image.width(), image.height()):
             return None
-        if bounds is None:
-            return None
-        frac = self.sliders[axis].value() / 100.0
-        position = float(bounds[0][axis] + (bounds[1][axis] - bounds[0][axis]) * frac)
-        return position, resample.plane_extent(bounds, axis), image.width(), image.height()
+        return info
 
     @staticmethod
     def image_rect(canvas: QtWidgets.QLabel) -> QtCore.QRectF | None:
@@ -990,8 +1095,8 @@ class Measure2D(QtCore.QObject):
             first, self.pending = self.pending, None
             if math.hypot(uv[0] - first["a"][0], uv[1] - first["a"][1]) > 1e-6:
                 self.measurements.append({**first, "b": uv})
-                if self.on_change is not None:
-                    self.on_change()
+        if self.on_change is not None:
+            self.on_change()
         self._repaint()
         return True
 
@@ -1173,6 +1278,10 @@ class MeasureController(QtCore.QObject):
             log.warning("名前付きビューを保存できませんでした", exc_info=True)
 
     def populate(self, menu: QtWidgets.QMenu):
+        # clear() は addMenu で作った下のメニューを消さないので、自分で外して消す
+        for sub in menu.findChildren(QtWidgets.QMenu, options=QtCore.Qt.FindDirectChildrenOnly):
+            sub.setParent(None)
+            sub.deleteLater()
         menu.clear()
         menu.addAction("現在の視点を保存…", self.save_current)
         if not self.views:
@@ -1245,7 +1354,8 @@ def install_measure(window) -> MeasureController | None:
     viewer2d = getattr(window, "viewer2d", None)
     if isinstance(getattr(viewer2d, "_canvases", None), dict) \
             and isinstance(getattr(viewer2d, "_sliders", None), dict) \
-            and hasattr(viewer2d, "_combined_bounds"):
+            and hasattr(viewer2d, "set_volumes") and hasattr(viewer2d, "clear") \
+            and all(hasattr(c, "set_image") for c in viewer2d._canvases.values()):
         try:
             tool2d = Measure2D(viewer2d)
         except Exception:                              # noqa: BLE001

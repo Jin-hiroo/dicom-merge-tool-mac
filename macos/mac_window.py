@@ -15,9 +15,10 @@
    macOS 標準のスタイルが描く白い部品 (一覧の 1 行おきの行、タブの枠、スクロール
    バーなど) を暗い配色に揃え、結合・書き出しのボタンを強調色にする。
    畳んだ「書出しの詳細設定」の空の枠も消す。
-5. シリーズ一覧とボタンを分かりやすく (series_view.py, mac_controls.py)
-   一覧をリストとサムネイル (3D の絵) で切り替えられるようにし、画面の文字を
-   最小限にする (補足はツールチップへ、常に出ている説明文は隠す)。
+5. シリーズ一覧とボタンを分かりやすく (series_view.py, series_browser.py, mac_controls.py)
+   一覧をリスト (結合結果が元のシリーズを含む木。目のアイコンで表示切替) と
+   サムネイル (3D の絵) で切り替えられるようにし、画面の文字を最小限にする
+   (補足はツールチップへ、常に出ている説明文は隠す)。
 6. 視点のボタン (前/後/…/全体) の代わりに、3D ビューの右上にビューキューブを置く
    (view_cube.py)。元コードの左下の小さな XYZ 軸は、3D ビューの真ん中に大きく
    描く (center_axes.py)。
@@ -39,6 +40,7 @@ from mac_controls import (clarify_nudge_buttons, clarify_series_buttons, clarify
                           trim_labels)
 from mac_style import (apply_app_theme, hide_collapsed_frame, mark_primary_buttons,
                        match_view_background)
+from series_browser import install_series_browser
 from series_view import SeriesView
 from updater_ui import install_update_action
 from view_cube import install_view_cube
@@ -220,6 +222,7 @@ def install_series_view(window: MainWindow) -> SeriesView | None:
     if segment is not None and hasattr(segment, "threshold"):
         view.watch_threshold(lambda: segment.threshold,
                              getattr(segment, "threshold_preview", None))
+    install_series_browser(window, view)      # 目のアイコンと結合の元の記録
     return view
 
 

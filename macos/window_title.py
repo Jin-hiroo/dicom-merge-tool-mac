@@ -98,7 +98,10 @@ class DocumentTitle:
         self.name = ""
         # 元コードが設定を戻している間 (復元) と、セッションを保存している間は 1 以上
         self._applying = 0
+        self.revision = 0                # 変更の印を付けるたびに増える
+        self._save_revision = None       # 保存を始めた (中身を集めた) ときの revision
         self._wrap_session()
+        self._wrap_start()
         self._wrap_apply_settings()
         for name in CHANGING_CALLBACKS:
             self._wrap(name)
@@ -129,6 +132,7 @@ class DocumentTitle:
         self.window.setWindowTitle(document_title(self.name, self.app_name))
 
     def mark_modified(self, *_):
+        self.revision += 1
         self.window.setWindowModified(True)
 
     def _on_setting_changed(self, *_):
@@ -172,6 +176,27 @@ class DocumentTitle:
                 self._applying -= 1
         return quiet
 
+    def _wrap_start(self):
+        """セッションの保存を始めたときの revision を覚える。
+
+        元コードは保存の中身 (一覧と _collect_settings) を _start を呼ぶ前に集めるので、
+        _start の時点の revision が保存される中身に当たる。保存の処理中に変えたものは
+        保存されないので、完了したときに未保存の印を消さない。
+        """
+        original = getattr(self.window, "_start", None)
+        if original is None:
+            return
+
+        def start(worker, *args, **kwargs):
+            runner = getattr(self.window, "runner", None)
+            # 処理中で断られる保存は、動いている保存の revision を上書きしない
+            if type(worker).__name__ == "SaveSessionWorker" \
+                    and not getattr(runner, "busy", False):
+                self._save_revision = self.revision
+            return original(worker, *args, **kwargs)
+
+        self.window._start = start
+
     def _wrap_session(self):
         window = self.window
         saved = getattr(window, "_on_session_saved", None)
@@ -188,7 +213,12 @@ class DocumentTitle:
             finally:
                 self._applying -= 1
             if info:
-                self.set_document(session_name(info.get("folder"), self.autosave_dir))
+                # 保存の中身を集めた後に変えたものがあれば、未保存の印を残す
+                started = self._save_revision
+                changed_since = started is not None and self.revision != started
+                self.set_document(session_name(info.get("folder"), self.autosave_dir),
+                                  modified=changed_since)
+            self._save_revision = None
             return value
 
         def on_loaded(data, *args, **kwargs):

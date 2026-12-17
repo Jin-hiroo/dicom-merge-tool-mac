@@ -624,3 +624,53 @@ def test_timeline_changes_mark_the_document_modified(titled_window, tmp_path):
     w._on_session_loaded(_legacy_session())
     assert not w.isWindowModified()
     assert w.timeline.history.events[-1]["kind"] == "restore"
+
+
+def test_legacy_merges_with_identical_records_stay_stale(window):
+    """同じ記録 (名前・元の組・継ぎ目) の結合結果が 2 つあり片方が消されていると、
+    どちらの印が残った行のものか分からない。どちらの印にも行を付けない。"""
+    data = _legacy_session()
+    events = data["settings"][tl.SETTINGS_KEY]["events"]
+    events[2].update(fixed="CT A", moving="CT B")
+    window._on_session_loaded(data)
+    h = window.timeline.history
+    assert h.events[2]["key"] == tl.KEY_NONE and h.events[3]["key"] == tl.KEY_NONE
+    stale = window.timeline.stale_indexes()
+    assert 2 in stale and 3 in stale
+
+
+def test_legacy_dicom_key_prefers_the_single_loaded_duplicate(window):
+    """同じフォルダを 2 回読んだ (同じ SeriesInstanceUID の行が 2 つある) とき、古い読込の
+    印は読み込み済みの方を選ぶ。どちらとも言えなければ選ばない。"""
+    data = _legacy_session()
+    dup = dict(data["entries"][0], volume=_volume("CT A"))
+    data["entries"].insert(1, dup)                  # 2 行目が読み込み済みの同じシリーズ
+    window._on_session_loaded(data)
+    window.series_panel.list.setCurrentRow(3)
+    window.timeline.activate(0)
+    assert window.series_panel.list.currentRow() == 1
+
+    window.series_panel.entries[1].volume = None    # どちらも読み込んでいない
+    assert 0 in window.timeline.stale_indexes()
+    # 位置合わせの組も、どちらの行のものか分からなければ戻せない
+    _set_roles(window, 0, 2)
+    assert 1 in window.timeline.stale_indexes()
+
+
+def test_changes_during_a_running_save_stay_unsaved(titled_window, tmp_path, monkeypatch):
+    """保存の中身は始めたときに集まる。保存の処理中に変えたものは、完了しても未保存のまま。"""
+    w = titled_window
+    _load(w, "CT A")
+    monkeypatch.setattr(w.runner, "start", lambda worker: True)
+    info = {"folder": str(tmp_path / "case01"), "entries": 1, "volumes": 0, "bytes": 0}
+    save = type("SaveSessionWorker", (), {})
+
+    w._start(save(), w._on_session_saved, "保存中")
+    w._on_session_saved(info)                       # 途中で何も変えていない
+    assert not w.isWindowModified()
+
+    w._start(save(), w._on_session_saved, "保存中")
+    w.timeline.clear()                              # 保存の処理中に履歴を消した
+    w._on_session_saved(info)
+    assert w.isWindowModified()
+    assert w.windowTitle().startswith("case01")

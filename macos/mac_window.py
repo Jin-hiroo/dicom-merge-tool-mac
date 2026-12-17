@@ -1,7 +1,7 @@
 """macOS アプリ版のメインウィンドウ。元コードの MainWindow を継承して最小限だけ足す。
 
 元コードには手を入れず、launcher.py が ``app.main.MainWindow`` をこのクラスに
-差し替える。足しているのは次の 6 点だけ。
+差し替える。足しているのは次の 7 点だけ。
 
 1. 3D ビュー上のツールバーを折り返せるようにする
    元コードのツールバーは固定幅のボタン・スライダーを 1 行に並べるため最小幅が
@@ -21,6 +21,10 @@
 6. 視点のボタン (前/後/…/全体) の代わりに、3D ビューの右上にビューキューブを置く
    (view_cube.py)。元コードの左下の小さな XYZ 軸は、3D ビューの真ん中に大きく
    描く (center_axes.py)。
+7. 3D ビューの上のツールバー (表示切替・透過・断面) を、3D ビューの下の真ん中に
+   浮かべた小さなバーにまとめ、画面レイアウト (3D のみ / 3D + 断面 / 断面のみ /
+   4 分割) を切り替えられるようにする (view_bar.py)。バーが作れなければ元の
+   ツールバーを折り返して使う (1.)。
 """
 from __future__ import annotations
 
@@ -36,6 +40,7 @@ from mac_controls import (clarify_nudge_buttons, clarify_series_buttons, clarify
 from mac_style import apply_app_theme, hide_collapsed_frame, mark_primary_buttons
 from series_view import SeriesView
 from updater_ui import install_update_action
+from view_bar import install_view_bar
 from view_cube import install_view_cube
 
 log = logging.getLogger("head3Dv1")
@@ -243,6 +248,7 @@ class MacMainWindow(MainWindow):
         self.view_cube = install_view_cube(self.viewer3d)
         self.center_axes = install_center_axes(self.viewer3d)
         clarify_view_toolbar(self, hide_views=self.view_cube is not None)
+        self.view_bar = install_view_bar(self)    # 上のツールバーを 3D の下のバーへ移す
         trim_labels(self)
         clarify_nudge_buttons(self)               # trim_labels の後 (短くした名前を使う)
         fit_to_screen(self)

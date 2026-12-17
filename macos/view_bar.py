@@ -32,7 +32,8 @@ VTK のビューが独自の NSView になっているため、重ねた部品�
 - 断面のみ: 3D を隠す (モードのタブは残す)
 - 4 分割: 左上 3D、右上 Axial、左下 Coronal、右下 Sagittal。断面は元コードの
   Viewer2D をもう 3 つ作って並べ、元の viewer2d に来た呼び出し (set_volumes,
-  set_transform, set_threshold, clear) を同じように渡す。描くのは 4 分割の間だけ
+  set_transform, set_threshold, clear) を同じように渡す。描くのは 4 分割の間だけ。
+  距離の計測 (measure.py) もこの 3 つの断面で使えるようにする
 選んだレイアウトは QSettings に残し、次の起動で戻す。メニューの「表示」と
 Alt+1..4 (macOS では Option+1..4) でも切り替えられる。
 """
@@ -505,6 +506,7 @@ class ViewLayouts(QtCore.QObject):
         self._hide_2d = False
 
         self._build_quad(top_layout)
+        self._attach_measure()
         self._wrap_viewer2d()
         self._wrap_viewer3d()
         self._build_actions()
@@ -557,6 +559,22 @@ class ViewLayouts(QtCore.QObject):
         self.splitter.addWidget(self.quad_bottom)
         self.splitter.setCollapsible(self.splitter.indexOf(self.quad_bottom), False)
         self.quad_bottom.hide()
+
+    def _attach_measure(self):
+        """距離の計測 (measure.py) を 4 分割の断面でも使えるようにする。
+
+        計測は表示バーより先に付くので、4 分割の断面はここで計測に渡す。
+        各断面は自分の面 (plane) の 1 枚だけを描くので、そのキャンバスだけを渡す。
+        """
+        tool = getattr(getattr(self.window, "measure", None), "tool2d", None)
+        if tool is None or not hasattr(tool, "add_viewer"):
+            return
+        from app.ui.viewer2d import PLANES
+        for view in self.quad:
+            try:
+                tool.add_viewer(view, name="quad", axes=(PLANES[view.plane][1],))
+            except Exception:                          # noqa: BLE001
+                log.exception("4 分割の断面に計測を付けられませんでした")
 
     def _wrap_viewer2d(self):
         """元の viewer2d に来た呼び出しを 4 分割の断面にも渡す。

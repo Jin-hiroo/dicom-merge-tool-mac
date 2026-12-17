@@ -1,0 +1,421 @@
+"""timeline.py: 操作の履歴 (まとめ方・保存と復元・印を押したときの動き)。"""
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "macos"))
+
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
+        and not os.environ.get("QT_QPA_PLATFORM"):
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+import launcher  # noqa: E402
+
+# 他のテストが先に済ませていれば (同じプロセスで 1 回しかできない) そのまま使う
+if "app.core.session" not in sys.modules:
+    launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
+os.environ["HEAD3DV1_NO_RESTORE"] = "1"
+os.environ["HEAD3DV1_SETTINGS_SCOPE"] = "test-timeline"
+
+from PyQt5 import QtCore, QtWidgets  # noqa: E402
+
+import timeline as tl  # noqa: E402
+from timeline import History  # noqa: E402
+
+SCOPE = "test-timeline"
+
+
+def _vals(**kw):
+    v = dict.fromkeys(tl.TRANSFORM_KEYS, 0.0)
+    v.update(kw)
+    return v
+
+
+# ---------------------------------------------------------------------------
+# 中身 (Qt なし)
+# ---------------------------------------------------------------------------
+def test_alignment_collapses_per_pair():
+    h = History()
+    h.add_load("A")
+    h.add_load("B")
+    h.record_transform(_vals(tx=1), "A", "B")
+    h.record_transform(_vals(tx=2), "A", "B")
+    h.record_transform(_vals(tx=2, rz=5), "A", "B")
+    assert [e["kind"] for e in h.events] == ["load", "load", "align"]
+    assert h.events[-1]["values"]["rz"] == 5.0 and h.events[-1]["steps"] == 3
+    # 組が変われば新しい印
+    h.record_transform(_vals(ty=1), "M", "C")
+    assert [e["kind"] for e in h.events][-2:] == ["align", "align"]
+    assert h.current == len(h.events) - 1
+
+
+def test_other_events_end_an_alignment_session():
+    h = History()
+    h.record_transform(_vals(tx=1), "A", "B")
+    h.add_export("STL", "/tmp/a.stl")
+    h.record_transform(_vals(tx=2), "A", "B")
+    assert [e["kind"] for e in h.events] == ["align", "export", "align"]
+
+
+def test_jumping_back_to_an_alignment_starts_a_new_marker():
+    h = History()
+    h.record_transform(_vals(tx=1), "A", "B")
+    h.add_load("C")
+    h.record_transform(_vals(tx=5), "A", "B")
+    assert h.move_to(0)
+    h.record_transform(_vals(tx=7), "A", "B")
+    # 戻る前の最後の印 (tx=5) は書き換えない
+    assert h.events[2]["values"]["tx"] == 5.0
+    assert h.events[3]["values"]["tx"] == 7.0 and h.current == 3
+
+
+def test_selecting_a_non_alignment_marker_keeps_the_session():
+    h = History()
+    h.add_load("A")
+    h.record_transform(_vals(tx=1), "A", "B")
+    h.move_to(0)                       # 読込の印を押した (一覧で選んだだけ)
+    h.record_transform(_vals(tx=3), "A", "B")
+    assert len(h.events) == 2 and h.events[1]["values"]["tx"] == 3.0
+    assert h.current == 1
+
+
+def test_restores_in_a_row_collapse():
+    h = History()
+    h.add_load("A")
+    h.add_restore("2026-01-01T10:00:00")
+    h.add_restore("2026-01-02T10:00:00")
+    assert [e["kind"] for e in h.events] == ["load", "restore"]
+    assert h.events[-1]["saved_at"] == "2026-01-02T10:00:00"
+
+
+def test_merge_number_and_labels():
+    h = History()
+    h.add_merge("結合結果 #3 (3 シリーズ)", "F", "M", _vals(tz=4), "継ぎ目 Z 軸")
+    h.add_merge("名前なし")
+    assert tl.event_label(h.events[0]) == "結合 #3"
+    assert tl.event_label(h.events[1]) == "結合 #2"          # 番号が無ければ数える
+    tip = tl.event_tooltip(h.events[0])
+    assert "+4.00" in tip and "継ぎ目 Z 軸" in tip
+    h.add_export("STL", "/home/me/out/head.stl", "結合結果 #3")
+    assert tl.event_label(h.events[-1]) == "STL"
+    assert "head.stl" in tl.event_tooltip(h.events[-1])
+    h.add_load("とても長いシリーズの名前です")
+    assert len(tl.event_label(h.events[-1])) == tl.LABEL_CHARS
+
+
+def test_round_trip_through_json():
+    h = History()
+    h.add_load("A")
+    h.record_transform(_vals(tx=1.5, rx=-3), "A", "B")
+    h.add_merge("結合結果 #1 (2 シリーズ)", "A", "B", _vals(tx=1.5))
+    h.move_to(1)
+    data = json.loads(json.dumps(h.to_dict()))
+    back = History.from_dict(data)
+    assert back.events == h.events and back.current == 1
+
+
+def test_from_dict_drops_broken_items():
+    data = {"version": 1, "current": 99, "events": [
+        {"kind": "load", "title": "A", "time": "x"},
+        {"kind": "align", "values": {"tx": 1}},                  # 値が足りない
+        {"kind": "nope"}, "junk", None,
+        {"kind": "align", "values": _vals(ty="2"), "steps": "x", "fixed": None},
+    ]}
+    h = History.from_dict(data)
+    assert [e["kind"] for e in h.events] == ["load", "align"]
+    assert h.events[1]["values"]["ty"] == 2.0 and h.events[1]["steps"] == 1
+    assert "fixed" not in h.events[1]
+    assert h.current == 1                                        # 範囲に収める
+    assert History.from_dict({"version": 2, "events": [{"kind": "load"}]}).events == []
+    assert History.from_dict({"version": "?"}).events == []
+    assert History.from_dict(None).current == -1
+
+
+def test_history_is_capped():
+    h = History()
+    for i in range(tl.MAX_EVENTS + 5):
+        h.add_load(str(i))
+    assert len(h.events) == tl.MAX_EVENTS
+    assert h.events[0]["title"] == "5" and h.current == tl.MAX_EVENTS - 1
+
+
+def test_jump_back_survives_selecting_a_load_marker():
+    h = History()
+    h.add_load("A")
+    h.record_transform(_vals(tx=1), "A", "B")
+    h.add_merge("結合結果 #1")
+    h.record_transform(_vals(tx=5), "A", "B")
+    h.move_to(1)                    # 前の位置合わせへ戻る
+    h.move_to(0)                    # 読込の印を押す (選んだだけ)
+    h.record_transform(_vals(tx=2), "A", "B")
+    assert h.events[3]["values"]["tx"] == 5.0          # 新しい方は消えない
+    assert h.events[-1]["values"]["tx"] == 2.0 and len(h.events) == 5
+
+
+def test_series_keys_tell_same_named_series_apart():
+    h = History()
+    h.record_transform(_vals(tx=1), "CT", "CT", "uid:1", "uid:2")
+    h.record_transform(_vals(tx=2), "CT", "CT", "uid:1", "uid:3")
+    assert len(h.events) == 2
+    assert tl.same_pair(h.events[0], "CT", "CT", "uid:1", "uid:2")
+    assert not tl.same_pair(h.events[0], "CT", "CT", "uid:1", "uid:3")
+
+
+def test_changed_initial_placement_starts_a_new_marker():
+    h = History()
+    eye = list(np.eye(4).ravel())
+    moved = list(np.eye(4).ravel())
+    moved[3] = 10.0
+    h.record_transform(_vals(tx=1), "A", "B", base=eye)
+    h.record_transform(_vals(tx=2), "A", "B", base=eye, center=[1, 2, 3])
+    h.record_transform(_vals(tx=3), "A", "B", base=moved)
+    assert len(h.events) == 2 and h.events[0]["center"] == [1, 2, 3]
+
+
+def test_revision_changes_when_a_full_history_drops_its_oldest():
+    h = History()
+    for i in range(tl.MAX_EVENTS):
+        h.add_load(f"S{i}")
+    before = (h.revision, h.current, len(h.events))
+    h.record_transform(_vals(tx=1), "A", "B")
+    assert (h.current, len(h.events)) == before[1:] and h.revision != before[0]
+
+
+def test_adjust_for_center_keeps_the_same_matrix():
+    from app.core.transform import RigidTransform
+    vals = _vals(tx=3, ty=-2, tz=1, rx=10, ry=-20, rz=30)
+    old_c, new_c = (5.0, 6.0, 7.0), (-4.0, 2.0, 9.0)
+    moved = tl.adjust_for_center(vals, old_c, new_c)
+    a = RigidTransform(**vals, center=old_c).matrix()
+    b = RigidTransform(**moved, center=new_c).matrix()
+    assert np.allclose(a, b)
+
+
+def test_from_dict_coerces_text_and_rejects_non_finite():
+    data = {"version": tl.FORMAT_VERSION, "current": 0, "events": [
+        {"kind": "export", "format": 5, "path": 123},
+        {"kind": "align", "values": _vals(tx=float("nan"))},
+        {"kind": "align", "values": _vals(tx=1), "base": [1, 2]},
+    ]}
+    h = History.from_dict(data)
+    assert [e["kind"] for e in h.events] == ["export", "align"]
+    assert h.events[0]["path"] == "123" and "base" not in h.events[1]
+    tl.event_tooltip(h.events[0])                      # 描くときに落ちない
+
+
+def test_to_dict_is_a_copy():
+    h = History()
+    h.record_transform(_vals(tx=1), "A", "B")
+    d = h.to_dict()
+    d["events"][0]["values"]["tx"] = 99
+    assert h.events[0]["values"]["tx"] == 1.0
+
+
+# ---------------------------------------------------------------------------
+# ウィンドウに付けたとき
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def qapp():
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    QtCore.QSettings("head3Dv1", SCOPE).clear()
+    yield app
+    QtCore.QSettings("head3Dv1", SCOPE).clear()
+
+
+class _Info:
+    cols, rows, n_slices = 16, 16, 16
+    pixel_spacing = (1.0, 1.0)
+    slice_spacing = 1.0
+    nbytes = 16 ** 3 * 2
+
+
+def _volume(name):
+    from app.core.volume import Volume
+    arr = np.full((16, 16, 16), -1000, np.int16)
+    arr[4:12, 4:12, 4:12] = 1000
+    return Volume(array=arr, spacing=(1.0, 1.0, 1.0), origin=(0, 0, 0),
+                  direction=np.eye(3), name=name)
+
+
+@pytest.fixture
+def window(qapp, monkeypatch):
+    from app.ui.main_window import MainWindow
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information",
+                        staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Ok))
+    w = MainWindow()
+    # 設定の保存先は、先に読み込まれた別のテストが環境変数で決めていることがある
+    w._qsettings().remove(tl.COLLAPSED_SETTING)
+    w.rebuild_previews = lambda: None          # メッシュ化 (別スレッド) は走らせない
+    timeline = tl.install_timeline(w)
+    assert timeline is not None
+    w.timeline = timeline
+    yield w
+    w._qsettings().remove(tl.COLLAPSED_SETTING)
+    w.close()
+
+
+def _load(w, title):
+    from app.ui.series_panel import SeriesEntry
+    w.series_panel.add_entries([SeriesEntry(title=title, info=_Info())])
+    w._loading_index = len(w.series_panel.entries) - 1
+    w._on_load_done(_volume(title))
+
+
+def _set_moving(w, index):
+    from app.ui.series_panel import ROLE_MOVING
+    for e in w.series_panel.entries:
+        if e.role == ROLE_MOVING:
+            e.role = ""
+    w.series_panel.entries[index].role = ROLE_MOVING
+    w.series_panel.refresh()
+    w.series_panel.roles_changed.emit()
+
+
+def test_bar_sits_above_the_progress_row(window):
+    bar = window.timeline_bar
+    layout = window.progress.parentWidget().layout()
+    i_bar, i_progress = layout.indexOf(bar), layout.indexOf(window.progress)
+    assert 0 <= i_bar < i_progress
+    # 区切り線は帯と進捗の行の間に残る
+    between = layout.itemAt(i_bar + 1).widget()
+    assert isinstance(between, QtWidgets.QFrame) and between is not window.progress
+    assert bar.height() <= tl.BAR_HEIGHT
+
+
+def test_records_and_restores_alignment(window, qapp):
+    w = window
+    _load(w, "CT A")
+    _load(w, "CT B")
+    _set_moving(w, 1)
+    a = w.align_panel
+    a._on_nudge("tx", 1.0)
+    a._on_nudge("tx", 1.0)
+    a._on_nudge("rz", 1.0)
+    h = w.timeline.history
+    assert [e["kind"] for e in h.events] == ["load", "load", "align"]
+    first = dict(h.events[2]["values"])
+    assert first["tx"] == 2 * a.current_step("tx") and first["rz"] != 0
+
+    # 読込の印を押すと一覧で選ばれる (セッションは切れない)
+    w.timeline.activate(0)
+    assert w.series_panel.list.currentRow() == 0
+    a._on_nudge("ty", 1.0)
+    assert len(h.events) == 3
+
+    # 別の印 (書き出し) を挟んでから動かすと新しい位置合わせの印
+    w._on_export_done({"path": "/tmp/x/out.stl", "triangles": 1, "points": 1,
+                       "bounds_mm": [1, 1, 1], "file_bytes": 1})
+    a.reset()
+    assert [e["kind"] for e in h.events][-2:] == ["export", "align"]
+    assert h.events[3]["path"].endswith("out.stl")
+
+    # 前の位置合わせの印を押すと、その値に戻る。記録は増えず、元に戻すで取り消せる
+    before = len(h.events)
+    w.timeline.activate(2)
+    assert a.transform.values()["rz"] == h.events[2]["values"]["rz"]
+    assert a.transform.values()["ty"] == h.events[2]["values"]["ty"]
+    assert len(h.events) == before and h.current == 2
+    assert w.timeline_bar.buttons()[2].isChecked()
+    a.undo()                                       # 元コードの元に戻す
+    assert a.transform.values() == pytest.approx(dict.fromkeys(tl.TRANSFORM_KEYS, 0.0))
+    # 元に戻したのも位置合わせの操作なので、戻った先ではなく新しい印になる
+    assert len(h.events) == before + 1
+
+
+def test_merge_marker_selects_the_result(window):
+    w = window
+    _load(w, "CT A")
+    _load(w, "CT B")
+    _set_moving(w, 1)
+    w.align_panel._on_nudge("tz", 1.0)
+    tz = w.align_panel.transform.tz
+    w._on_merge_done({"volume": _volume("結合結果 #1 (2 シリーズ)"),
+                      "info": {"seam_axis": "Z", "overlap_mm": 10.0}})
+    h = w.timeline.history
+    merge = h.events[-1]
+    assert merge["kind"] == "merge" and merge["number"] == 1
+    assert merge["values"]["tz"] == tz                  # 結合前の値 (結合後は 0 に戻る)
+    assert (merge["fixed"], merge["moving"]) == ("CT A", "CT B")
+
+    # 組が変わったので、前の位置合わせは押しても戻らない
+    stale = w.timeline.stale_indexes()
+    assert 2 in stale and len(h.events) - 1 not in stale
+    w.series_panel.list.setCurrentRow(0)
+    w.timeline.activate(len(h.events) - 1)
+    assert w.series_panel.current_entry().title == "結合結果 #1 (2 シリーズ)"
+    w.timeline.activate(2)
+    assert w.align_panel.transform.tz == 0.0
+
+    # 一覧から消すと印は「戻せない」になる
+    w.series_panel.remove_entry(len(w.series_panel.entries) - 1)
+    assert len(h.events) - 1 in w.timeline.stale_indexes()
+
+
+def test_saved_with_the_session_not_the_preferences(window):
+    w = window
+    _load(w, "CT A")
+    settings = w._collect_settings()
+    assert settings[tl.SETTINGS_KEY]["events"][0]["title"] == "CT A"
+    json.dumps(settings)                                # マニフェストに書ける
+
+    w._save_settings()
+    raw = w._qsettings().value("panels/settings")
+    assert raw and tl.SETTINGS_KEY not in json.loads(raw)
+
+    # セッションを復元すると、その履歴に入れ替わり、復元の印が付く
+    saved = settings[tl.SETTINGS_KEY]
+    _load(w, "CT B")
+    w._on_session_loaded({"settings": {tl.SETTINGS_KEY: saved}, "entries": [],
+                          "saved_at": "2026-12-01T09:00:00", "folder": "/tmp/s"})
+    kinds = [e["kind"] for e in w.timeline.history.events]
+    assert kinds == ["load", "restore"]
+    # 履歴を持たない (古い) セッションなら復元の印だけ
+    w._on_session_loaded({"settings": {}, "entries": [], "saved_at": ""})
+    assert [e["kind"] for e in w.timeline.history.events] == ["restore"]
+
+
+def test_collapse_is_remembered(window):
+    bar = window.timeline_bar
+    bar.set_collapsed(True)
+    assert bar.height() == tl.COLLAPSED_HEIGHT and bar.scroll.isHidden()
+    value = window._qsettings().value(tl.COLLAPSED_SETTING)
+    assert str(value).lower() == "true"
+    bar.set_collapsed(False)
+    assert bar.height() == tl.BAR_HEIGHT and not bar.scroll.isHidden()
+
+
+def test_install_gives_up_quietly_on_unexpected_window(qapp):
+    assert tl.install_timeline(QtWidgets.QMainWindow()) is None
+
+
+def test_marker_does_not_change_selection_while_busy(window, monkeypatch):
+    w = window
+    _load(w, "CT A")
+    _load(w, "CT B")
+    w.series_panel.list.setCurrentRow(1)
+    monkeypatch.setattr(w.timeline, "_busy", lambda: True)
+    w.timeline.activate(0)
+    assert w.series_panel.list.currentRow() == 1
+
+
+def test_export_records_the_target_from_when_it_started(window, monkeypatch):
+    from app.ui.series_panel import ROLE_FIXED
+    w = window
+    _load(w, "CT A")
+    _load(w, "CT B")
+    w.series_panel.entries[0].role = ROLE_FIXED
+    monkeypatch.setattr(w.runner, "start", lambda worker: True)
+    w._start(type("ExportWorker", (), {})(), w._on_export_done, "書き出し中")
+    w.series_panel.entries[0].role = ""
+    w.series_panel.entries[1].role = ROLE_FIXED            # 途中で対象が変わっても
+    w._on_export_done({"path": "C:/x/a.stl", "triangles": 1, "points": 1,
+                       "bounds_mm": [1, 1, 1], "file_bytes": 10})
+    event = w.timeline.history.events[-1]
+    assert event["kind"] == "export" and event["target"] == "CT A"
+

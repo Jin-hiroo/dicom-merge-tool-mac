@@ -8,6 +8,10 @@
 - 計測中も、ドラッグすれば元どおり回転できる (クリックとドラッグを動いた距離で見分ける)
 - 点は、クリックしたサーフェスに付いて動く。位置合わせで Moving を動かすと、
   Moving に置いた点も一緒に動き、距離が変わる (目印どうしのずれを数字で追える)
+- サーフェスが作り直されると (別のシリーズに替えた、再セグメントした)、その上の計測は
+  消える。点は古いメッシュの上にあり、新しいメッシュの同じ所を指す保証がないため。
+  プレビューなどでサーフェスが隠れている間は、計測を残したまま描かない
+- 2D の計測も、断面に出すボリュームが替わると消える
 - 下の 2D 断面でも同じように 2 点をクリックすると、その断面上の距離を出す。
   断面の画像の各画素が何 mm かは、元コードが断面を切り出す範囲と画像の大きさから求める。
   計測はそれを測った断面 (向きと位置) を表示しているときだけ出す
@@ -408,9 +412,6 @@ class Measure3D:
             self._button_actors[kind] = actor
         self._update_buttons()
 
-        self.picker = vtk.vtkCellPicker()
-        self.picker.SetTolerance(0.0005)
-        self.picker.PickFromListOn()
 
         # ボタンはイベントの処理を終えてから動かす (メニューを開くと閉じるまで戻らないため)。
         # 3D ビューの子にして、ウィンドウと一緒に消えるようにする
@@ -531,12 +532,14 @@ class Measure3D:
 
         segments = []
         for a, b in self.measurements:
+            if not (self._shown(a) and self._shown(b)):
+                continue                   # 計測は残し、見えていない間は描かない
             pa, pb = a.position(self.viewer.renderer), b.position(self.viewer.renderer)
             da, db = self._display(pa), self._display(pb)
             if da is not None and db is not None:
                 segments.append((da, db, format_mm(float(np.linalg.norm(pb - pa)))))
         ends = [p for da, db, _ in segments for p in (da, db)]
-        if self.pending is not None:
+        if self.pending is not None and self._shown(self.pending):
             dp = self._display(self.pending.position(self.viewer.renderer))
             if dp is not None:
                 ends.append(dp)
@@ -639,9 +642,12 @@ class Measure3D:
 
     def _release_picks(self):
         """拾う対象と面の索引を手放す (消えたメッシュを持ち続けないように)。"""
-        self.picker.InitializePickList()
-        self.picker.RemoveAllLocators()
         self._locators = {}
+
+    @staticmethod
+    def _shown(anchor: Anchor) -> bool:
+        """点を置いたサーフェスがいま見えているか (別のシリーズのプレビュー中は隠れる)。"""
+        return anchor.actor is None or bool(anchor.actor.GetVisibility())
 
     def _alive(self, anchor: Anchor) -> bool:
         return anchor.actor is None or self.viewer.renderer.HasViewProp(anchor.actor)
@@ -696,29 +702,30 @@ class Measure3D:
         actors = self._surface_actors()
         if not actors:
             return None
-        self.picker.InitializePickList()
-        self.picker.RemoveAllLocators()
+        # 拾うたびに作り直す (前に拾ったアクタやメッシュを持ち続けないように)
+        picker = vtk.vtkCellPicker()
+        picker.SetTolerance(0.0005)
+        picker.PickFromListOn()
         alive = set()
         for actor in actors:
-            self.picker.AddPickList(actor)
+            picker.AddPickList(actor)
             data = actor.GetMapper().GetInput() if actor.GetMapper() else None
             loc = self._locator(data)
             if loc is not None:
-                self.picker.AddLocator(loc)
+                picker.AddLocator(loc)
                 alive.add(id(data))
         self._locators = {k: v for k, v in self._locators.items() if k in alive}
-        if not self.picker.Pick(x, y, 0, self.viewer.renderer):
+        if not picker.Pick(x, y, 0, self.viewer.renderer):
             return None
-        actor = self.picker.GetActor()
-        return Anchor(self.picker.GetPickPosition(), actor)
+        return Anchor(picker.GetPickPosition(), picker.GetActor())
 
     def click(self, x: int, y: int) -> bool:
         """計測中のクリック。点を置けたら True。"""
         anchor = self.pick(x, y)
         if anchor is None:
             return False
-        if self.pending is None:
-            self.pending = anchor
+        if self.pending is None or not self._shown(self.pending):
+            self.pending = anchor          # 1 点目が隠れていたら、置き直す
         else:
             first, self.pending = self.pending, None
             if np.linalg.norm(anchor.world - first.world) > 1e-6:
@@ -833,7 +840,8 @@ class Measure3D:
         """1 点目を置いたあと、その点からマウスまで細い線を引いておく。"""
         if self.pending is None:
             return
-        start = None if busy or self._cube_hit(x, y) or self.button_at(x, y) else \
+        start = None if busy or not self._shown(self.pending) \
+            or self._cube_hit(x, y) or self.button_at(x, y) else \
             self._display(self.pending.position(self.viewer.renderer))
         self._set_lines(self._band, [] if start is None else [(start, (x, y))])
         if not busy:                   # 回している最中は回転のほうが描き直す
@@ -981,6 +989,9 @@ class Measure2D(QtCore.QObject):
             if tool is not None and (fixed is not getattr(tool.viewer, "_fixed", None)
                                      or moving is not getattr(tool.viewer, "_moving", None)):
                 tool.clear()
+                # 今ある画像は前のボリュームのもの。描き直しに失敗するとそのまま残るので、
+                # 新しい画像が置かれるまで測れないようにする (別のシリーズどうしを結ばない)
+                tool.geometry = {}
             return set_volumes(fixed, moving, *args, **kwargs)
 
         def wrapped_clear(*args, **kwargs):

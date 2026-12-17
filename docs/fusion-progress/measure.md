@@ -22,7 +22,7 @@ Branch: `fusion/measure`
     現在の視点を保存…, a list of saved views, and 削除. Restoring flies the camera with the same
     duration and easing as the ViewCube. Stored in QSettings (`view/named_views`) and in the
     session settings (`named_views`, merged on restore).
-- Tests: `tests/test_measure.py` (23 tests: pure functions plus event-level integration).
+- Tests: `tests/test_measure.py` (25 tests: pure functions plus event-level integration).
 - `tests/conftest.py` (new): after each test, deletes closed top-level main windows through Qt.
   Without it, Python's cyclic GC destroys closed `MacMainWindow`s at an arbitrary moment and VTK
   crashes the process. This already happens on the baseline: `gc.collect()` after closing a
@@ -34,7 +34,7 @@ Branch: `fusion/measure`
 
 ## Test result
 
-Full suite: 101 passed, 2 failed (the known Windows-only `test_updater` failures).
+Full suite: 103 passed, 2 failed (the known Windows-only `test_updater` failures).
 
 ## Codex review (round 1) and fixes
 
@@ -52,6 +52,16 @@ Full suite: 101 passed, 2 failed (the known Windows-only `test_updater` failures
 7. The 削除 submenu piled up on each menu refresh: old submenus are removed first.
 8. The clear action stayed disabled after the first point: pending changes notify the controller.
 9. The gap between the two buttons acted as a button: hit testing is limited to the icons.
+
+## Codex review (round 2) and fixes
+
+1. A stale 2D image (left after a failed redraw with new volumes) could still be measured and
+   joined to the new series: geometry is forgotten whenever the volumes change.
+2. Hidden surfaces (e.g. while previewing another series) kept their labels visible: those
+   measurements are kept but not drawn; a hidden first point is replaced by the next click.
+3. The picker kept references to removed meshes: a fresh picker is made for every pick.
+4. Re-segmentation rebuilds the actors and so clears 3D measurements: kept on purpose (points
+   were on the old mesh) and documented in the module docstring.
 
 ## Left / notes
 

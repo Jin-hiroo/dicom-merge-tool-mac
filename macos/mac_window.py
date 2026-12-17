@@ -1,7 +1,7 @@
 """macOS アプリ版のメインウィンドウ。元コードの MainWindow を継承して最小限だけ足す。
 
 元コードには手を入れず、launcher.py が ``app.main.MainWindow`` をこのクラスに
-差し替える。足しているのは次の 8 点だけ。
+差し替える。足しているのは次の 12 点だけ。
 
 1. 3D ビュー上のツールバーを折り返せるようにする
    元コードのツールバーは固定幅のボタン・スライダーを 1 行に並べるため最小幅が
@@ -24,14 +24,16 @@
    描く (center_axes.py)。
 7. 作業の手順タブ (読込 / セグメント / 位置合わせ / 結合・書出し) を最上段に置き、
    右には選んだ手順の道具だけを出す。左右のパネルは畳める (workflow_steps.py)。
-   3D ビューの背景もパネルと同じ色の系統にする (mac_style.py)
+   3D ビューの背景もパネルと同じ色の系統にする (mac_style.py)。
 8. 題名にセッションの名前を出し、未保存の変更があれば印を付ける (window_title.py)
-7. 3D ビューの上のツールバー (表示切替・透過・断面) を、3D ビューの下の真ん中に
+9. 3D ビューの上のツールバー (表示切替・透過・断面) を、3D ビューの下の真ん中に
    浮かべた小さなバーにまとめ、画面レイアウト (3D のみ / 3D + 断面 / 断面のみ /
    4 分割) を切り替えられるようにする (view_bar.py)。バーが作れなければ元の
    ツールバーを折り返して使う (1.)。
-7. ウィンドウの下 (進捗の行の上) に操作の履歴の帯を置く (timeline.py)。
-7. 3D ビューで Moving をつかんで動かす移動ハンドルと、左下の重なり誤差 (move_gizmo.py)
+10. ウィンドウの下 (進捗の行の上) に操作の履歴の帯を置く (timeline.py)。
+11. 3D ビューで Moving をつかんで動かす移動ハンドルと、左下の重なり誤差 (move_gizmo.py)
+12. 距離の計測 (3D と 2D 断面) と名前付きビュー。ビューキューブの下のボタンと
+    表示メニューから使う (measure.py)。
 """
 from __future__ import annotations
 
@@ -46,6 +48,7 @@ from mac_controls import (clarify_nudge_buttons, clarify_series_buttons, clarify
                           trim_labels)
 from mac_style import (apply_app_theme, hide_collapsed_frame, mark_primary_buttons,
                        match_view_background)
+from measure import install_measure
 from move_gizmo import install_move_gizmo
 from series_browser import install_series_browser
 from series_view import SeriesView
@@ -262,6 +265,7 @@ class MacMainWindow(MainWindow):
         self.view_cube = install_view_cube(self.viewer3d)
         self.center_axes = install_center_axes(self.viewer3d)
         self.move_gizmo = install_move_gizmo(self)
+        self.measure = install_measure(self)      # ビューキューブの後 (その下にボタンを置く)
         clarify_view_toolbar(self, hide_views=self.view_cube is not None)
         self.view_bar = install_view_bar(self)    # 上のツールバーを 3D の下のバーへ移す
         trim_labels(self)

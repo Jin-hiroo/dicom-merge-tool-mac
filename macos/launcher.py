@@ -197,8 +197,14 @@ def _gui_self_test():
     for _ in range(20):
         qapp.processEvents()
 
-    bar = window.clip_check.parentWidget().parentWidget()
-    _check(isinstance(bar.layout(), FlowLayout), "3D ビューのツールバーが折り返し可能")
+    if getattr(window, "view_bar", None) is not None:
+        # 表示バーがあれば上のツールバーは隠れ、断面などの部品は小窓へ移っている
+        _check(window.view_bar.toolbar_row.isHidden()
+               and window.view_bar.clip_popover.isAncestorOf(window.clip_check),
+               "3D ビューの表示バーが付いている")
+    else:
+        bar = window.clip_check.parentWidget().parentWidget()
+        _check(isinstance(bar.layout(), FlowLayout), "3D ビューのツールバーが折り返し可能")
     min_width = window.minimumSizeHint().width()
     _check(min_width <= 1100, f"ウィンドウの最小幅 {min_width}px (13 インチの画面に収まる)")
     avail = (window.screen() or qapp.primaryScreen()).availableGeometry()

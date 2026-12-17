@@ -26,6 +26,10 @@
    右には選んだ手順の道具だけを出す。左右のパネルは畳める (workflow_steps.py)。
    3D ビューの背景もパネルと同じ色の系統にする (mac_style.py)
 8. 題名にセッションの名前を出し、未保存の変更があれば印を付ける (window_title.py)
+7. 3D ビューの上のツールバー (表示切替・透過・断面) を、3D ビューの下の真ん中に
+   浮かべた小さなバーにまとめ、画面レイアウト (3D のみ / 3D + 断面 / 断面のみ /
+   4 分割) を切り替えられるようにする (view_bar.py)。バーが作れなければ元の
+   ツールバーを折り返して使う (1.)。
 """
 from __future__ import annotations
 
@@ -43,6 +47,7 @@ from mac_style import (apply_app_theme, hide_collapsed_frame, mark_primary_butto
 from series_browser import install_series_browser
 from series_view import SeriesView
 from updater_ui import install_update_action
+from view_bar import install_view_bar
 from view_cube import install_view_cube
 from window_title import install_document_title
 from workflow_steps import install_workflow_steps
@@ -253,6 +258,7 @@ class MacMainWindow(MainWindow):
         self.view_cube = install_view_cube(self.viewer3d)
         self.center_axes = install_center_axes(self.viewer3d)
         clarify_view_toolbar(self, hide_views=self.view_cube is not None)
+        self.view_bar = install_view_bar(self)    # 上のツールバーを 3D の下のバーへ移す
         trim_labels(self)
         clarify_nudge_buttons(self)               # trim_labels の後 (短くした名前を使う)
         match_view_background(self.viewer3d)

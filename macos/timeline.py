@@ -108,22 +108,56 @@ def clean_numbers(raw, n: int) -> list | None:
     return [round(v, 6) for v in flat]
 
 
+KEY_ROW = "mac:"          # 行の目印 (ブラウザの mac_uid)。今の鍵はすべてこれ
+KEY_DICOM = "uid:"        # 古い鍵: DICOM の SeriesInstanceUID
+KEY_TITLE = "title:"      # 古い鍵: 表示名
+KEY_NONE = "none:"        # 復元時に行を確かめられなかった古い結合の印 (どの行にも当たらない)
+
+
 def entry_key(entry) -> str:
-    """一覧の行を見分ける鍵。表示名は同じ名前のシリーズがありうるので、
-    DICOM 由来なら SeriesInstanceUID を使う。結合結果は名前に通し番号が入る。"""
-    ref = getattr(entry, "dicom_ref", None)
-    uid = ref.get("series_uid") if isinstance(ref, dict) else None
-    if uid:
-        return f"uid:{uid}"
-    return f"title:{getattr(entry, 'title', '')}"
+    """一覧の行を見分ける鍵。ブラウザが行ごとに付ける消えない目印 (meta の mac_uid) を使う。
+
+    表示名は同じ名前のシリーズがありうるうえ、結合結果の名前 (結合結果 #n) は
+    消した後の結合で使い回されるので、名前では行を見分けられない。目印は
+    meta に入るのでセッションと一緒に保存・復元される。
+    """
+    from series_browser import entry_uid
+    return KEY_ROW + entry_uid(entry)
+
+
+def key_matches(entry, key: str, allow_title: bool = False) -> bool:
+    """行 entry が鍵 key の指す行か。
+
+    今の鍵 (mac:) は目印で比べる。古いセッションの鍵は、それだけで同じデータと
+    言えるものだけ認める: DICOM の SeriesInstanceUID (同じシリーズの読み直し) は認め、
+    表示名は allow_title (一覧で選ぶだけの読込の印) のときだけ認める。
+    """
+    if entry is None or not key:
+        return False
+    if key.startswith(KEY_ROW):
+        return entry_key(entry) == key
+    if key.startswith(KEY_DICOM):
+        ref = getattr(entry, "dicom_ref", None)
+        uid = ref.get("series_uid") if isinstance(ref, dict) else None
+        return bool(uid) and KEY_DICOM + str(uid) == key
+    if key.startswith(KEY_TITLE) and allow_title:
+        return KEY_TITLE + str(getattr(entry, "title", "")) == key
+    return False
 
 
 def same_pair(event: dict, fixed: str, moving: str, fixed_key: str = "",
               moving_key: str = "") -> bool:
-    """印の Fixed / Moving が今の組と同じか。鍵があれば鍵で、無ければ名前で比べる。"""
-    if event.get("fixed_key") and event.get("moving_key") and fixed_key and moving_key:
-        return (event["fixed_key"], event["moving_key"]) == (fixed_key, moving_key)
-    return (event.get("fixed"), event.get("moving")) == (fixed, moving)
+    """印の Fixed / Moving が今の組 (鍵) と同じか。続けて動かしているかの判定に使う。
+
+    鍵を持たない古い印は、名前が同じでも同じ組とは言えないので同じにしない。
+    """
+    if "moving_key" not in event:
+        return False
+    if (event.get("fixed_key", ""), event["moving_key"]) != (fixed_key, moving_key):
+        return False
+    if not moving_key:          # 鍵の無い記録どうし (行を持たない呼び出し) は名前で比べる
+        return (event.get("fixed"), event.get("moving")) == (fixed, moving)
+    return True
 
 
 def describe_values(values: dict) -> str:
@@ -193,10 +227,10 @@ class History:
             last["time"] = _now()
             self.current = len(self.events) - 1
             return self.current
+        # 鍵は Fixed が無い (空) ときも書く (空なら「Fixed 無し」の組)
         event = {"kind": KIND_ALIGN, "values": vals, "steps": 1,
-                 "fixed": str(fixed), "moving": str(moving)}
-        if fixed_key and moving_key:
-            event.update(fixed_key=str(fixed_key), moving_key=str(moving_key))
+                 "fixed": str(fixed), "moving": str(moving),
+                 "fixed_key": str(fixed_key), "moving_key": str(moving_key)}
         if base is not None:
             event["base"] = base
         if center is not None:
@@ -204,11 +238,14 @@ class History:
         return self._append(event)
 
     def add_merge(self, title: str, fixed: str = "", moving: str = "",
-                  values: dict | None = None, note: str = "") -> int:
+                  values: dict | None = None, note: str = "", key: str = "") -> int:
+        """結合した。key は結合結果の行の鍵 (entry_key)。名前は使い回されるので鍵で指す。"""
         n = sum(1 for e in self.events if e["kind"] == KIND_MERGE) + 1
         event = {"kind": KIND_MERGE, "title": str(title),
                  "number": merge_number(title, n),
                  "fixed": str(fixed), "moving": str(moving), "note": str(note)}
+        if key:
+            event["key"] = str(key)
         vals = clean_values(values)
         if vals is not None:
             event["values"] = vals
@@ -728,8 +765,60 @@ class TimelineBar(QtWidgets.QFrame):
 # ---------------------------------------------------------------------------
 # ウィンドウへの取り付け
 # ---------------------------------------------------------------------------
+def merge_note(info) -> str:
+    """結合の印に添える継ぎ目と重なり (結合結果の info / meta から作る)。"""
+    if not isinstance(info, dict) or "seam_axis" not in info or "overlap_mm" not in info:
+        return ""
+    try:
+        return f"継ぎ目 {info['seam_axis']} 軸 / 重複 {float(info['overlap_mm']):.1f} mm"
+    except (TypeError, ValueError):
+        return ""
+
+
+def _legacy_merge_matches(event: dict, entry) -> bool:
+    """行の鍵を持たない (古いセッションの) 結合の印が、この結合結果の行のものと言えるか。
+
+    名前 (結合結果 #n) は使い回されるので、名前に加えて、ブラウザが結合結果に
+    記録した元の組 (mac_sources の名前) が印の Fixed / Moving と同じで、
+    継ぎ目と重なりも同じときだけ認める。元の記録が無い行は確かめられないので認めない。
+    """
+    from series_browser import sources_of
+    if not getattr(entry, "merged", False) or entry.title != event.get("title", ""):
+        return False
+    fixed, moving = event.get("fixed", ""), event.get("moving", "")
+    if not fixed or not moving:
+        return False
+    if [s["title"] for s in sources_of(entry)] != [fixed, moving]:
+        return False
+    return merge_note(getattr(entry, "meta", None)) == event.get("note", "")
+
+
+def resolve_legacy_merges(history: History, entries) -> None:
+    """古いセッションの結合の印に、復元した一覧の行の鍵を付ける (復元のときに 1 回だけ)。
+
+    確かめられた行が 1 つだけのときにその鍵を付け、それ以外は KEY_NONE にして
+    「戻せない」にする。後で同じ名前の結合結果ができても、古い印はそれを指さない。
+    同じ行を指す古い印が複数あれば、後の (新しい) 印にだけ付ける。
+    """
+    claimed = set()
+    for event in reversed(history.events):
+        if event["kind"] != KIND_MERGE or event.get("key"):
+            continue
+        found = [e for e in entries
+                 if _legacy_merge_matches(event, e) and id(e) not in claimed]
+        if len(found) == 1:
+            claimed.add(id(found[0]))
+            event["key"] = entry_key(found[0])
+        else:
+            event["key"] = KEY_NONE
+
+
 class Timeline(QtCore.QObject):
     """履歴を記録し、帯に描き、印が押されたら元コードの処理へつなぐ。"""
+
+    # セッションに保存される履歴を利用者の操作で変えた (印を足した、消した)。
+    # 題名の未保存の印 (window_title.py) がこれを聞く。復元では出さない
+    session_changed = QtCore.pyqtSignal()
 
     def __init__(self, window, bar: TimelineBar, settings=None):
         super().__init__(bar)
@@ -771,16 +860,31 @@ class Timeline(QtCore.QObject):
                 entry_key(fixed) if fixed else "", entry_key(moving) if moving else "")
 
     def _matches_pair(self, event: dict) -> bool:
-        fixed, moving, fk, mk = self._pair()
-        return bool(moving) and same_pair(event, fixed, moving, fk, mk)
+        """印の Fixed / Moving が今の組の行そのものか (名前ではなく行の鍵で比べる)。"""
+        fixed, moving = self._roles()
+        if moving is None or not key_matches(moving, event.get("moving_key", "")):
+            return False
+        if fixed is None:
+            return not event.get("fixed_key") and not event.get("fixed")
+        return key_matches(fixed, event.get("fixed_key", ""))
 
-    def _find_entry(self, title: str, merged: bool | None = None, key: str = ""):
+    def _find_entry(self, title: str, merged: bool | None = None, key: str = "",
+                    allow_title: bool = False):
+        """鍵 key の指す行。鍵が無ければ、allow_title のときだけ名前で探す。"""
         for i, e in enumerate(self.window.series_panel.entries):
             if merged is not None and bool(e.merged) != merged:
                 continue
-            if (entry_key(e) == key) if key else (e.title == title):
+            if key_matches(e, key, allow_title=allow_title) if key \
+                    else (allow_title and e.title == title):
                 return i, e
         return -1, None
+
+    def _find_event_entry(self, event: dict):
+        """印 (読込・結合) の指す行。結合の印は行の鍵でしか探さない。"""
+        if event["kind"] == KIND_MERGE:
+            return self._find_entry("", merged=True, key=event.get("key", ""))
+        return self._find_entry(event.get("title", ""), key=event.get("key", ""),
+                                allow_title=True)
 
     def _busy(self) -> bool:
         runner = getattr(self.window, "runner", None)
@@ -788,17 +892,13 @@ class Timeline(QtCore.QObject):
 
     def stale_indexes(self) -> set:
         """今は押しても何もできない印。"""
-        fixed, moving = self._role_titles()
         stale = set()
         for i, e in enumerate(self.history.events):
             if e["kind"] == KIND_ALIGN:
                 if not self._matches_pair(e):
                     stale.add(i)
-            elif e["kind"] == KIND_MERGE:
-                if self._find_entry(e.get("title", ""), merged=True)[1] is None:
-                    stale.add(i)
-            elif e["kind"] == KIND_LOAD:
-                if self._find_entry(e.get("title", ""), key=e.get("key", ""))[1] is None:
+            elif e["kind"] in (KIND_MERGE, KIND_LOAD):
+                if self._find_event_entry(e)[1] is None:
                     stale.add(i)
         return stale
 
@@ -813,6 +913,7 @@ class Timeline(QtCore.QObject):
     def on_series_loaded(self, title: str, key: str = ""):
         self.history.add_load(title, key)
         self.refresh()
+        self.session_changed.emit()
 
     def on_transform_changed(self):
         if self._applying:
@@ -825,6 +926,7 @@ class Timeline(QtCore.QObject):
         self.history.record_transform(t.values(), fixed, moving, fk, mk,
                                       base=_flat(getattr(t, "base", None)),
                                       center=_flat(getattr(t, "center", None)))
+        self.session_changed.emit()
         if (self.history.revision, self.history.current) == before:
             # 最後の印を書き換えただけ: 作り直さずツールチップだけ更新する
             buttons = self.bar.buttons()
@@ -833,23 +935,31 @@ class Timeline(QtCore.QObject):
             return
         self.refresh()
 
-    def on_merged(self, title: str, fixed: str, moving: str, values: dict, note: str):
-        self.history.add_merge(title, fixed, moving, values, note)
+    def on_merged(self, title: str, fixed: str, moving: str, values: dict, note: str,
+                  key: str = ""):
+        self.history.add_merge(title, fixed, moving, values, note, key=key)
         self.refresh()
+        self.session_changed.emit()
 
     def on_exported(self, fmt: str, path: str, target: str):
         self.history.add_export(fmt, path, target)
         self.refresh()
+        self.session_changed.emit()
 
     def on_session_loaded(self, data: dict):
+        """復元した。保存されていた履歴に入れ替える (利用者の変更ではないので知らせない)。"""
         settings = data.get("settings") or {}
         self.history = History.from_dict(settings.get(SETTINGS_KEY))
+        resolve_legacy_merges(self.history, self.window.series_panel.entries)
         self.history.add_restore(data.get("saved_at", ""), data.get("folder", ""))
         self.refresh()
 
     def clear(self):
+        had_events = bool(self.history.events)
         self.history.clear()
         self.refresh()
+        if had_events:
+            self.session_changed.emit()
 
     # -- 保存 -----------------------------------------------------------------
     def to_settings(self) -> dict | None:
@@ -871,9 +981,7 @@ class Timeline(QtCore.QObject):
         if kind == KIND_ALIGN:
             message = self._restore_transform(event)
         elif kind in (KIND_MERGE, KIND_LOAD):
-            message = self._select(event.get("title", ""),
-                                   merged=True if kind == KIND_MERGE else None,
-                                   key=event.get("key", ""))
+            message = self._select(event)
         self.bar.set_current(self.history.current)
         if message:
             self._status(message)
@@ -920,11 +1028,12 @@ class Timeline(QtCore.QObject):
             self._applying = False
         return "位置合わせをこの時点の値に戻しました ([元に戻す] で取り消せます)"
 
-    def _select(self, title: str, merged: bool | None, key: str = "") -> str:
+    def _select(self, event: dict) -> str:
+        title = event.get("title", "")
         # 処理中に選び直すと、元コードのプレビューの切り替えが実行中の処理を止めてしまう
         if self._busy():
             return "処理中のため選べません"
-        index, entry = self._find_entry(title, merged=merged, key=key)
+        index, entry = self._find_event_entry(event)
         if entry is None:
             return f"一覧に「{title}」が見つかりません"
         panel = self.window.series_panel
@@ -1078,14 +1187,10 @@ def install_timeline(window) -> Timeline | None:
         if entry is None:
             return
         info = result.get("info", {}) if isinstance(result, dict) else {}
-        note = ""
-        if "seam_axis" in info and "overlap_mm" in info:
-            try:
-                note = f"継ぎ目 {info['seam_axis']} 軸 / 重複 {float(info['overlap_mm']):.1f} mm"
-            except (TypeError, ValueError):
-                note = ""
         fixed, moving, values = before
-        timeline.on_merged(entry.title, fixed, moving, values, note)
+        # 結合結果の名前は消した後の結合で使い回されるので、行の鍵で指す
+        timeline.on_merged(entry.title, fixed, moving, values, merge_note(info),
+                           key=entry_key(entry))
     merged.before = lambda *_: (*timeline._role_titles(),
                                 dict(window.align_panel.transform.values()))
     _wrap(window, "_on_merge_done", merged)
@@ -1149,6 +1254,11 @@ def install_timeline(window) -> Timeline | None:
         finally:
             timeline._exclude_from_settings = False
     window._save_settings = save_settings_without_timeline
+
+    # 題名の未保存の印に、履歴の変更を知らせる (題名は先に付いている)
+    document_title = getattr(window, "document_title", None)
+    if hasattr(document_title, "watch"):
+        document_title.watch(timeline.session_changed)
 
     window.timeline_bar = bar
     return timeline

@@ -613,3 +613,36 @@ def test_stale_slice_image_is_not_measured(qapp, scope, monkeypatch):
     assert tool.slice_info(2) is not None
     assert tool.click(2, rect.center())
     _close(window)
+
+
+def test_named_view_edits_mark_the_document_modified(qapp, scope):
+    """名前付きビューはセッションに保存されるので、保存・削除は未保存の印を付ける。
+    復元で取り込んだときと、保存のために集めたときは付けない。"""
+    window = _window(qapp)
+    m = window.measure
+    window.setWindowModified(False)
+    assert m.save_view("正面")
+    assert window.isWindowModified()
+
+    window.setWindowModified(False)
+    assert m.save_view("正面")                      # 同じ視点で上書き: 変わらない
+    assert not window.isWindowModified()
+
+    settings = window._collect_settings()
+    assert not window.isWindowModified()
+    m.delete("正面")
+    assert window.isWindowModified()
+
+    window.setWindowModified(False)
+    m.delete("ない")                                # 何も消えない
+    assert not window.isWindowModified()
+    window._apply_settings(settings, include_transform=True)   # セッションの復元
+    assert [v["name"] for v in m.views] == ["正面"]
+    assert not window.isWindowModified()
+
+    # 履歴の帯を消すのも同じ (MacMainWindow では題名の後に付く)
+    window.timeline.on_exported("STL", "C:/x/a.stl", "")
+    window.setWindowModified(False)
+    window.timeline.clear()
+    assert window.isWindowModified()
+    _close(window)

@@ -419,3 +419,208 @@ def test_export_records_the_target_from_when_it_started(window, monkeypatch):
     event = w.timeline.history.events[-1]
     assert event["kind"] == "export" and event["target"] == "CT A"
 
+
+
+# ---------------------------------------------------------------------------
+# 行の見分け方 (結合結果の名前の使い回し、古いセッション)
+# ---------------------------------------------------------------------------
+MERGED = "結合結果 #1 (2 シリーズ)"
+NOTE = "継ぎ目 Z 軸 / 重複 10.0 mm"
+
+
+def _merge(w, title=MERGED):
+    w._on_merge_done({"volume": _volume(title),
+                      "info": {"seam_axis": "Z", "overlap_mm": 10.0}})
+    return len(w.series_panel.entries) - 1
+
+
+def _set_roles(w, fixed, moving):
+    from app.ui.series_panel import ROLE_FIXED, ROLE_MOVING
+    for e in w.series_panel.entries:
+        e.role = ""
+    if fixed is not None:
+        w.series_panel.entries[fixed].role = ROLE_FIXED
+    w.series_panel.entries[moving].role = ROLE_MOVING
+    w.series_panel.refresh()
+    w.series_panel.roles_changed.emit()
+
+
+def test_merge_marker_does_not_select_a_replacement_with_the_same_name(window):
+    """結合結果を消して別の組を結合すると、元コードは同じ名前 (結合結果 #1) を使い回す。
+    古い結合の印はその新しい結果を指してはいけない。"""
+    w = window
+    _load(w, "CT A")
+    _load(w, "CT B")
+    _set_moving(w, 1)
+    row = _merge(w)
+    h = w.timeline.history
+    first = len(h.events) - 1
+    assert h.events[first]["key"].startswith(tl.KEY_ROW)
+
+    w.series_panel.remove_entry(row)
+    _load(w, "CT C")
+    _set_moving(w, len(w.series_panel.entries) - 1)
+    _merge(w)                                       # 同じ名前の別の結合結果
+    second = len(h.events) - 1
+    assert h.events[second]["title"] == h.events[first]["title"]
+
+    stale = w.timeline.stale_indexes()
+    assert first in stale and second not in stale
+    w.series_panel.list.setCurrentRow(0)
+    w.timeline.activate(first)
+    assert w.series_panel.list.currentRow() == 0    # 新しい結果を選ばない
+    w.timeline.activate(second)
+    assert w.series_panel.current_entry().title == MERGED
+
+
+def test_alignment_on_a_merged_input_does_not_apply_to_a_replacement(window):
+    """結合結果を Fixed にした位置合わせは、同じ名前・同じ初期配置の別の結合結果では戻せない。"""
+    w = window
+    _load(w, "CT A")
+    _load(w, "CT B")
+    _set_moving(w, 1)
+    merged = _merge(w)                              # 結合結果が Fixed になる
+    _load(w, "CT C")
+    c = len(w.series_panel.entries) - 1
+    _set_roles(w, merged, c)
+    w.align_panel._on_nudge("tx", 1.0)
+    h = w.timeline.history
+    align = len(h.events) - 1
+    assert h.events[align]["kind"] == "align"
+    assert align not in w.timeline.stale_indexes()
+
+    w.series_panel.remove_entry(merged)
+    _merge(w)                                       # 同じ名前の結合結果を作り直す
+    replacement = len(w.series_panel.entries) - 1
+    c = next(i for i, e in enumerate(w.series_panel.entries) if e.title == "CT C")
+    _set_roles(w, replacement, c)
+    assert align in w.timeline.stale_indexes()
+    w.timeline.activate(align)
+    assert w.align_panel.transform.values()["tx"] == 0.0
+
+
+def _legacy_session(volume_title=MERGED):
+    """鍵の仕組みを変える前に保存したセッション (行の鍵 mac: を持たない)。"""
+    vals = _vals(tx=3)
+    events = [
+        {"kind": "load", "title": "CT A", "key": "uid:1.2.1", "time": ""},
+        {"kind": "align", "values": vals, "steps": 1, "fixed": "CT A", "moving": "CT B",
+         "fixed_key": "uid:1.2.1", "moving_key": "uid:1.2.2", "time": ""},
+        # 消された結合結果 (名前は後の結合で使い回された)
+        {"kind": "merge", "title": MERGED, "number": 1, "fixed": "CT X",
+         "moving": "CT Y", "note": NOTE, "time": ""},
+        {"kind": "merge", "title": MERGED, "number": 1, "fixed": "CT A",
+         "moving": "CT B", "note": NOTE, "time": ""},
+        # 結合結果を名前で指していた位置合わせ
+        {"kind": "align", "values": vals, "steps": 1, "fixed": MERGED, "moving": "CT B",
+         "fixed_key": "title:" + MERGED, "moving_key": "uid:1.2.2", "time": ""},
+    ]
+    entries = [
+        {"title": "CT A", "info": _Info(), "dicom": {"folder": "/x", "series_uid": "1.2.1"}},
+        {"title": "CT B", "info": _Info(), "dicom": {"folder": "/x", "series_uid": "1.2.2"}},
+        {"title": volume_title, "merged": True, "volume": _volume(volume_title),
+         "meta": {"seam_axis": "Z", "overlap_mm": 10.0, "source_count": 2,
+                  "mac_uid": "m1",
+                  "mac_sources": [{"uid": "a", "title": "CT A"},
+                                  {"uid": "b", "title": "CT B"}]}},
+    ]
+    settings = {tl.SETTINGS_KEY: {"version": 1, "current": 4, "events": events}}
+    return {"settings": json.loads(json.dumps(settings)), "entries": entries,
+            "saved_at": "2026-12-01T09:00:00", "folder": "/tmp/s"}
+
+
+def test_legacy_session_markers_resolve_only_when_established(window):
+    w = window
+    w._on_session_loaded(_legacy_session())
+    h = w.timeline.history
+    assert [e["kind"] for e in h.events] == ["load", "align", "merge", "merge", "align",
+                                             "restore"]
+    # 記録された元の組・継ぎ目が合う方だけが結合結果の行を指す
+    assert h.events[3]["key"] == tl.KEY_ROW + "m1"
+    assert h.events[2]["key"] == tl.KEY_NONE
+
+    _set_roles(w, 0, 1)                             # DICOM の組 (SeriesInstanceUID で分かる)
+    stale = w.timeline.stale_indexes()
+    assert 0 not in stale and 1 not in stale
+    assert 2 in stale and 3 not in stale
+    _set_roles(w, 2, 1)                             # 名前でしか指していない結合結果
+    assert 4 in w.timeline.stale_indexes()
+
+    w.series_panel.list.setCurrentRow(0)
+    w.timeline.activate(3)
+    assert w.series_panel.current_entry().title == MERGED
+
+    # 一度確かめた印は、その行を消した後の同じ名前の結合結果を指さない
+    w.series_panel.remove_entry(2)
+    _set_moving(w, 1)
+    _merge(w)
+    assert 3 in w.timeline.stale_indexes()
+
+    # 保存し直しても鍵は残る (確かめられなかった印も戻らないまま)
+    again = json.loads(json.dumps(w._collect_settings()[tl.SETTINGS_KEY]))
+    keys = [e.get("key") for e in again["events"] if e["kind"] == "merge"]
+    assert keys[:2] == [tl.KEY_NONE, tl.KEY_ROW + "m1"]
+
+
+def test_legacy_merge_without_recorded_sources_stays_stale(window):
+    data = _legacy_session()
+    del data["entries"][2]["meta"]["mac_sources"]   # ブラウザの記録が無い
+    window._on_session_loaded(data)
+    h = window.timeline.history
+    assert h.events[3]["key"] == tl.KEY_NONE
+    assert 3 in window.timeline.stale_indexes()
+
+
+# ---------------------------------------------------------------------------
+# 題名の未保存の印
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def titled_window(qapp, monkeypatch):
+    import window_title as wt
+    from app.ui.main_window import MainWindow
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information",
+                        staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Ok))
+    w = MainWindow()
+    w._qsettings().remove(tl.COLLAPSED_SETTING)
+    w.rebuild_previews = lambda: None
+    w.document_title = wt.install_document_title(w)     # MacMainWindow と同じ順
+    w.timeline = tl.install_timeline(w)
+    assert w.document_title is not None and w.timeline is not None
+    yield w
+    w._qsettings().remove(tl.COLLAPSED_SETTING)
+    w.close()
+
+
+def test_timeline_changes_mark_the_document_modified(titled_window, tmp_path):
+    w = titled_window
+    doc = w.document_title
+    _load(w, "CT A")
+    w._on_session_saved({"folder": str(tmp_path / "case01"), "entries": 1, "volumes": 0,
+                         "bytes": 0})
+    assert not w.isWindowModified()
+
+    # 書き出しは履歴 (セッションに保存される) を変える
+    w._on_export_done({"path": "C:/x/a.stl", "triangles": 1, "points": 1,
+                       "bounds_mm": [1, 1, 1], "file_bytes": 10})
+    assert w.isWindowModified()
+
+    doc.set_document("case01")
+    w.timeline.clear()                              # 履歴を消す
+    assert w.isWindowModified()
+    doc.set_document("case01")
+    w.timeline.clear()                              # 空の履歴を消しても変わらない
+    assert not w.isWindowModified()
+
+    # 保存のための収集と、保存の完了では印を付けない
+    _load(w, "CT B")
+    doc.set_document("case01")
+    w._collect_settings()
+    w._on_session_saved({"folder": str(tmp_path / "case01"), "entries": 2, "volumes": 0,
+                         "bytes": 0})
+    assert not w.isWindowModified()
+
+    # 復元は利用者の変更ではない
+    w.setWindowModified(True)
+    w._on_session_loaded(_legacy_session())
+    assert not w.isWindowModified()
+    assert w.timeline.history.events[-1]["kind"] == "restore"

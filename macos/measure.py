@@ -1200,6 +1200,10 @@ def view_menu(window: QtWidgets.QMainWindow) -> QtWidgets.QMenu:
 
 
 class MeasureController(QtCore.QObject):
+    # セッションに保存される名前付きビューを利用者が変えた (保存・削除)。
+    # 題名の未保存の印 (window_title.py) がこれを聞く。復元で取り込んだときは出さない
+    session_changed = QtCore.pyqtSignal()
+
     def __init__(self, window, tool3d: Measure3D, tool2d: Measure2D | None):
         super().__init__(window)
         self.window = window
@@ -1316,13 +1320,19 @@ class MeasureController(QtCore.QObject):
         camera = clean_camera(self.tool3d.viewer.save_camera())
         if camera is None or not name.strip():
             return False
-        self.views = merge_views(self.views, [{"name": name.strip(), "camera": camera}])
-        self._store_views()
+        self._set_views(merge_views(self.views, [{"name": name.strip(), "camera": camera}]))
         return True
 
     def delete(self, name: str):
-        self.views = [v for v in self.views if v["name"] != name]
+        self._set_views([v for v in self.views if v["name"] != name])
+
+    def _set_views(self, views: list[dict]):
+        """利用者の操作で一覧を変える。変わったときだけ保存し、知らせる。"""
+        if views == self.views:
+            return
+        self.views = views
         self._store_views()
+        self.session_changed.emit()
 
     def go(self, name: str) -> bool:
         view = next((v for v in self.views if v["name"] == name), None)

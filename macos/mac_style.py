@@ -30,8 +30,13 @@ Qt に付属の Fusion スタイルに替え、色の組 (QPalette) を DARK_QSS
   日本語はヒラギノ角ゴ) をそのまま使い、なめらかに描くよう指定する。
   macOS 以外 (開発中の確認) では MS UI Gothic のような粗い字を避けて、
   Segoe UI / 游ゴシック UI などを使う
-- 枠 (グループボックス) は線に見出しが食い込む昔の形をやめ、見出しを上に置いた
-  角丸のカードにする。カードは背景より少し明るくし、中の文字の背景は透明にする
+- 枠 (グループボックス) は線で囲まず、Fusion 360 のパネルのように見出しの帯
+  (地より少し明るい帯に太字の見出し) と余白で区切る。入れ子の枠も線で囲まず、
+  細い区切り線と見出しだけにする。手順タブ (workflow_steps.py) の右のパネルに
+  入れた枠は pane プロパティを付け、帯を出さない (見出しはパネルの上の帯が出す)
+- 色は落ち着いた青みの灰色 1 系統 (Fusion 360 の暗い外観に近い #2b3039 前後)。
+  強調色 (ACCENT) は選択と主なボタンにだけ使う。3D ビューの背景も同じ系統にして、
+  ビューだけが黒い箱に見えないようにする (match_view_background)
 - ボタン・入力欄は角を丸め、余白を広げる。タブは下線で選択を示す
 - スライダーのつまみは白い丸
 """
@@ -46,19 +51,23 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 
 log = logging.getLogger("head3Dv1")
 
-# 色 (DARK_QSS の色を少し整えたもの)
-BG = "#121418"            # ウィンドウの地
-CARD = "#1a1d23"          # 枠 (カード) の中
-CARD_BORDER = "#252830"
-BASE = "#15181d"          # 入力欄・一覧の中 (カードより一段沈める)
-ALT_BASE = "#1e222a"
-BUTTON = "#272b34"
-BUTTON_HOVER = "#30353f"
-BORDER = "#2a2e37"
-BORDER_STRONG = "#383d48"
-TEXT = "#d6dbe5"
-TEXT_MUTED = "#9aa3b2"
-TEXT_DISABLED = "#5b6272"
+# 色 (Fusion 360 の暗い外観に近い、青みの灰色 1 系統)
+BG = "#2b3039"            # ウィンドウとパネルの地
+HEADER = "#353b46"        # 見出しの帯 (地より少し明るい)
+BAR = "#23272f"           # 手順タブの列 (地より一段暗い)
+CARD = "#30353f"          # ポップアップメニュー
+CARD_BORDER = "#393f4a"
+BASE = "#22262d"          # 入力欄・一覧の中 (地より一段沈める)
+ALT_BASE = "#272b33"
+HOVER = "#343a45"         # 一覧の行・切替ボタンに乗せたとき
+BUTTON = "#3a404b"
+BUTTON_HOVER = "#454c58"
+BUTTON_PRESSED = "#30353f"
+BORDER = "#3f4551"
+BORDER_STRONG = "#4f5765"
+TEXT = "#dde2ea"
+TEXT_MUTED = "#a0a8b6"
+TEXT_DISABLED = "#687080"
 SELECTION = "#2f5d8a"
 ACCENT = "#3d7dbd"
 ACCENT_HOVER = "#4a8bcc"
@@ -75,6 +84,10 @@ _MARKER = "/* head3Dv1 mac_style */"
 THEME_PROPERTY = "head3Dv1Style"          # 当てたスタイルの名前を残す QApplication のプロパティ
 
 UI_FONT_PX = 13
+HEADER_PX = 28            # 見出しの帯の高さ
+
+# 3D ビューの背景 (下, 上)。パネルの地と同じ系統のなだらかな色の変化
+VIEW_BACKGROUND = ("#262a32", "#3b414c")
 # macOS 以外で使う字 (上から順に、無い字は飛ばす)。日本語は 2 つめ以降で描かれる
 FALLBACK_FAMILIES = ("Segoe UI", "Noto Sans JP", "Yu Gothic UI", "Meiryo UI")
 # macOS: 英字はシステムの字 (SF) のまま、日本語はヒラギノ角ゴシックで描く
@@ -83,14 +96,20 @@ JAPANESE_MAC = ("Hiragino Sans", "Hiragino Kaku Gothic ProN")
 BASE_QSS = f"""
 QWidget {{ background:{BG}; font-size:{UI_FONT_PX}px; }}
 
-/* 枠は見出しを上に置いた角丸のカード */
+/* 枠は線で囲まず、見出しの帯で区切る (Fusion 360 のパネル)。
+   帯は上の太い枠線で描き、見出しの文字をその上に置く */
 QGroupBox {{
-    background:{CARD}; border:1px solid {CARD_BORDER}; border-radius:10px;
-    margin-top:20px; padding:4px 6px 6px 6px; }}
+    background:transparent; border:none; border-top:{HEADER_PX}px solid {HEADER};
+    border-radius:0; margin-top:0; padding:8px 10px 10px 10px; font-weight:600; }}
 QGroupBox::title {{
-    subcontrol-origin:margin; subcontrol-position:top left; left:4px; top:1px;
-    padding:0; color:{TEXT_MUTED}; font-weight:600; background:transparent; }}
-QGroupBox QGroupBox {{ background:transparent; margin-top:20px; }}
+    subcontrol-origin:border; subcontrol-position:top left; left:10px; top:6px;
+    padding:0; color:{TEXT_MUTED}; background:transparent; }}
+/* 入れ子の枠は帯にせず、細い区切り線と見出しだけ */
+QGroupBox QGroupBox {{
+    border-top:1px solid {BORDER}; margin-top:22px; padding:6px 0 0 0; }}
+QGroupBox QGroupBox::title {{ subcontrol-origin:margin; left:0; top:2px; }}
+/* 手順タブの右のパネルに入れた枠。見出しはパネルの上の帯が出す */
+QGroupBox[pane="true"] {{ border-top:none; padding:10px; }}
 /* カードの中の文字や部品は、地の色で四角く塗らない。
    .QWidget は (派生クラスを含まない) ただの入れ物の QWidget だけに当たる */
 QGroupBox QLabel, QGroupBox QCheckBox, QGroupBox QRadioButton, QGroupBox QSlider,
@@ -107,7 +126,7 @@ QListWidget, QComboBox, QSpinBox, QDoubleSpinBox {{
 QListWidget {{ border-radius:8px; padding:3px; }}
 QListWidget {{ alternate-background-color:{ALT_BASE}; outline:0; }}
 QListWidget::item {{ padding:3px 2px; }}
-QListWidget::item:hover:!selected {{ background:#242832; }}
+QListWidget::item:hover:!selected {{ background:{HOVER}; }}
 QListWidget::item:selected {{ background:{SELECTION}; color:#ffffff; }}
 
 QLineEdit {{ background:{BASE}; border:1px solid {BORDER}; border-radius:6px; padding:3px 6px; }}
@@ -119,7 +138,7 @@ QComboBox QAbstractItemView {{
     selection-background-color:{SELECTION}; selection-color:#ffffff; outline:0; }}
 
 /* :enabled を付けて、DARK_QSS の :hover:enabled より後で同じ強さにする */
-QPushButton:pressed:enabled {{ background:#1d2028; }}
+QPushButton:pressed:enabled {{ background:{BUTTON_PRESSED}; }}
 QPushButton[primary="true"]:enabled {{
     background:{ACCENT}; border-color:{ACCENT_HOVER}; color:#ffffff; }}
 QPushButton[primary="true"]:hover:enabled {{ background:{ACCENT_HOVER}; }}
@@ -139,7 +158,7 @@ QToolButton[segment] {{
 QToolButton[segment="left"] {{ border-top-left-radius:6px; border-bottom-left-radius:6px; }}
 QToolButton[segment="right"] {{
     border-left:none; border-top-right-radius:6px; border-bottom-right-radius:6px; }}
-QToolButton[segment]:hover:!checked {{ background:#242832; color:{TEXT}; }}
+QToolButton[segment]:hover:!checked {{ background:{HOVER}; color:{TEXT}; }}
 QToolButton[segment]:checked {{ background:{ACCENT}; border-color:{ACCENT}; color:#ffffff; }}
 
 /* タブは箱にせず、選んだものに下線を引く */
@@ -163,12 +182,12 @@ QScrollBar:horizontal {{ background:transparent; height:10px; margin:0; }}
 QScrollBar::handle {{ background:{BORDER_STRONG}; border-radius:3px; margin:2px; }}
 QScrollBar::handle:vertical {{ min-height:28px; }}
 QScrollBar::handle:horizontal {{ min-width:28px; }}
-QScrollBar::handle:hover {{ background:#4a5262; }}
+QScrollBar::handle:hover {{ background:#5d6676; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width:0; height:0; border:none; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background:transparent; }}
 
-QSplitter::handle {{ background:{BG}; }}
-QSplitter::handle:hover {{ background:{BORDER}; }}
+QSplitter::handle {{ background:{BAR}; }}
+QSplitter::handle:hover {{ background:{BORDER_STRONG}; }}
 
 QToolTip {{ background:{BUTTON}; color:{TEXT}; border:1px solid {BORDER_STRONG}; padding:5px 7px; }}
 QMenu {{ background:{CARD}; border:1px solid {BORDER_STRONG}; padding:4px; }}
@@ -185,7 +204,7 @@ QGroupBox[collapsed="true"] {{
 
 QCheckBox {{ spacing:6px; }}
 QCheckBox::indicator, QGroupBox::indicator {{
-    width:14px; height:14px; border:1px solid #4a5262; border-radius:4px; background:{BASE}; }}
+    width:14px; height:14px; border:1px solid #5d6676; border-radius:4px; background:{BASE}; }}
 QCheckBox::indicator:hover, QGroupBox::indicator:hover {{ border-color:{ACCENT}; }}
 QCheckBox::indicator:checked, QGroupBox::indicator:checked {{
     background:{ACCENT}; border-color:{ACCENT}; }}
@@ -202,10 +221,39 @@ QAbstractSpinBox::up-button {{ subcontrol-position:top right; border-top-right-r
 QAbstractSpinBox::down-button {{
     subcontrol-position:bottom right; border-bottom-right-radius:5px;
     border-top:1px solid {BORDER}; }}
-QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{ background:#2e3440; }}
-QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed {{ background:#1d2028; }}
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{ background:{BUTTON_HOVER}; }}
+QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed {{ background:{BUTTON_PRESSED}; }}
 QComboBox::drop-down {{
     subcontrol-origin:padding; subcontrol-position:center right; width:18px; border:none; }}
+
+/* 手順タブの列と、パネルの見出しの帯 (workflow_steps.py) */
+#stepBar {{ background:{BAR}; border-bottom:1px solid #1c2026; }}
+#stepBar QLabel#stepArrow {{ background:transparent; color:{TEXT_DISABLED}; padding:0 2px; }}
+#stepBar QToolButton {{
+    background:transparent; color:{TEXT_MUTED}; border:none;
+    border-bottom:2px solid transparent; border-radius:0; padding:8px 12px 7px 10px;
+    font-weight:600; }}
+#stepBar QToolButton:hover {{ color:{TEXT}; background:{HOVER}; }}
+#stepBar QToolButton:checked {{ color:#ffffff; background:{BG}; border-bottom-color:{ACCENT}; }}
+#stepBar QToolButton[dimmed="true"] {{ color:#5c6371; }}
+#stepBar QToolButton[dimmed="true"]:hover {{ background:transparent; }}
+#stepBar QToolButton#previewToggle {{ font-weight:normal; }}
+#stepBar QToolButton#previewToggle:checked {{ background:#203044; border-bottom-color:{ACCENT}; }}
+#stepBar QToolButton#paneOpen {{ padding:8px 8px 7px 8px; font-size:15px; }}
+#paneHeader {{ background:{HEADER}; }}
+#paneHeader QLabel#paneTitle {{ background:transparent; color:{TEXT_MUTED}; font-weight:600; }}
+#paneHeader QToolButton {{
+    background:transparent; color:{TEXT_MUTED}; border:none; border-radius:4px;
+    padding:0 6px 2px 6px; font-size:15px; }}
+#paneHeader QToolButton:hover {{ background:{BUTTON_HOVER}; color:#ffffff; }}
+QLabel#sectionLabel {{
+    color:{TEXT_MUTED}; font-weight:600; padding-bottom:2px; border-bottom:1px solid {BORDER}; }}
+QLabel#stepHint {{ color:{TEXT_MUTED}; }}
+QLabel#loadTitle {{ font-weight:600; }}
+QLabel#loadDetail {{ color:{TEXT_MUTED}; }}
+QLabel#roleName {{ color:{TEXT_MUTED}; }}
+QLabel[unset="true"] {{ color:{TEXT_DISABLED}; }}
+QPushButton#nextStep {{ padding:4px 14px; }}
 """
 
 # 画像を使う部分。{名前} を画像のパスに置き換える (QSS の波括弧があるので format は使わない)
@@ -383,6 +431,29 @@ def hide_collapsed_frame(window: QtWidgets.QWidget) -> bool:
 
     box.toggled.connect(sync)
     sync(box.isChecked())
+    return True
+
+
+def _rgb(color: str) -> tuple:
+    c = QtGui.QColor(color)
+    return (c.redF(), c.greenF(), c.blueF())
+
+
+def match_view_background(viewer3d) -> bool:
+    """3D ビューの背景をパネルと同じ青みの灰色にする。
+
+    元コードは黒に近い色の上下のグラデーションにしていて、ビューだけが黒い箱に
+    見えていた。元コードの作りが違えば何もしない。
+    """
+    renderer = getattr(viewer3d, "renderer", None)
+    if renderer is None or not hasattr(renderer, "SetBackground2"):
+        log.warning("3D ビューの背景を変えられません")
+        return False
+    bottom, top = VIEW_BACKGROUND
+    renderer.SetBackground(*_rgb(bottom))
+    renderer.SetBackground2(*_rgb(top))
+    renderer.GradientBackgroundOn()
+    # ここでは描かない (表示前に描くと別の窓が開くことがある)。次の描画で効く
     return True
 
 

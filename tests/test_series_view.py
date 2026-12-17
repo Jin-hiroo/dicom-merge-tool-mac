@@ -207,8 +207,12 @@ def test_empty_hint(qapp, settings):
 
 def test_entry_status_text():
     vol = _volume([(5, 35, 5, 35, 5, 35)])
-    assert series_view.entry_status(SeriesEntry("a", volume=vol)).startswith("40×40×40 · ")
-    assert series_view.entry_status(SeriesEntry("u", info=_Info())) == "未読込"
+    # 2 行目はボクセルの大きさとメモリ (一覧の下の情報欄の代わり)
+    assert series_view.entry_status(SeriesEntry("a", volume=vol)) == "1 mm · 125 KB"
+    vol.spacing = (0.5, 0.5, 1.25)
+    assert series_view.entry_status(SeriesEntry("a", volume=vol)).startswith("0.5×0.5×1.25 mm · ")
+    assert series_view.entry_status(SeriesEntry("u", info=_Info())).startswith("未読込 · 約 ")
+    assert series_view.entry_status(SeriesEntry("x")) == "未読込"
 
 
 # ---------------------------------------------------------------------------
@@ -312,7 +316,8 @@ def test_wrap_text_keeps_every_character(qapp):
 def test_long_names_make_rows_and_cards_taller(qapp, settings):
     short = SeriesEntry("短い", volume=_volume([(5, 35, 5, 35, 5, 35)]))
     panel, view = _panel(settings, [short])
-    row_h = panel.list.visualItemRect(panel.list.item(0)).height()
+    tree = view.tree
+    row_h = tree.visualItemRect(tree.item_for_row(0)).height()
     card_h = view.card_size().height()
 
     long_entry = SeriesEntry("結合結果 #12 (5 シリーズ) 頭部から頸部までの長い名前",
@@ -320,8 +325,8 @@ def test_long_names_make_rows_and_cards_taller(qapp, settings):
     long_entry.role = ROLE_FIXED
     panel.add_entries([long_entry])
     qapp.processEvents()
-    assert panel.list.visualItemRect(panel.list.item(1)).height() > row_h
-    assert panel.list.visualItemRect(panel.list.item(0)).height() == row_h
+    assert tree.visualItemRect(tree.item_for_row(1)).height() > row_h
+    assert tree.visualItemRect(tree.item_for_row(0)).height() == row_h
 
     view.set_mode(series_view.MODE_THUMBS)
     qapp.processEvents()

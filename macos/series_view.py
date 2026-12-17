@@ -1,16 +1,21 @@
 """シリーズ一覧を分かりやすくする (元コードの SeriesPanel はそのまま使う)。
 
 元コードの一覧は「● ⧉ 名前  [Fixed]」の 1 行の文字だけで、読み込み済みかどうかや
-役割が記号でしか分からなかった。ここでは同じ QListWidget の描き方だけを替える。
+役割が記号でしか分からなかった。
 
-- 表示を「リスト」と「サムネイル」で切り替えられる (選んだ方は次回も使う)
-  - リスト: 色見本・名前・役割の札 (Fixed / Moving) と、その下に大きさ (未読込なら「未読込」)
+- 一覧の上に Fusion 360 のブラウザのような見出しを置く: 「シリーズ」と件数、
+  表示の切替 (リスト / サムネイル。選んだ方は次回も使う)、フォルダを足す「+」。
+  枠 (グループボックス) の見出しと、一覧の下の情報欄 (大きさ・メモリ) は隠す
+  - リスト: 結合結果の下に元のシリーズを入れた木 (series_browser.py)。各行に
+    3D の表示を切り替える目、色見本・名前・役割の札、その下にボクセルの大きさとメモリ
   - サムネイル: 読み込んだシリーズを 3D で斜め前から見た絵のカード
+    (元コードの QListWidget の描き方だけを替える)
 - 未読込の行はダブルクリックで読み込める
-- 一覧が空のときは「DICOM フォルダを追加」と案内する
+- 一覧が空のときは大きな「追加」ボタン (元コードのもの) を出し、「シリーズなし」と案内する
 - 名前や状態は省略 (…) せず、入りきらなければ行を折り返して全部見せる
 
-一覧の行・選択・シグナルは元コードのまま使うので、選択や役割の処理には影響しない。
+選択・役割・削除は元コードの一覧の行番号のまま扱う (木は元コードの一覧と選択を
+同期するだけ) ので、元コードの処理には影響しない。
 
 サムネイルは numpy だけで描く (VTK の描画をスレッドで行うと macOS で落ちうるため)。
 ボリュームを間引いて閾値以上のボクセルを画面に投影し、奥行きから陰影を付ける。
@@ -260,17 +265,38 @@ class ThumbnailCache(QtCore.QObject):
 # ---------------------------------------------------------------------------
 # 描き方
 # ---------------------------------------------------------------------------
+def compact_bytes(nbytes) -> str:
+    """メモリ量を短く (「750.0 KB」ではなく「750 KB」)。"""
+    try:
+        from app.core.memory import human
+        text = human(int(nbytes))
+    except Exception:                                          # noqa: BLE001
+        return ""
+    return text.replace(".0 ", " ")
+
+
+def compact_spacing(spacing) -> str:
+    """ボクセルの大きさ。等方なら 1 つだけ (「0.5 mm」)、違えば「0.5×0.5×1 mm」。"""
+    sp = [float(s) for s in spacing]
+    if max(sp) - min(sp) < 1e-3:
+        return f"{sp[0]:.3g} mm"
+    return "×".join(f"{s:.3g}" for s in sp) + " mm"
+
+
 def entry_status(entry) -> str:
-    """2 行目の説明。"""
+    """2 行目の説明: ボクセルの大きさとメモリ。一覧の下の情報欄の代わり。
+
+    ボクセル数など詳しい値はツールチップ (元コードの detail()) に出す。
+    """
     vol = getattr(entry, "volume", None)
     if vol is not None:
-        nx, ny, nz = vol.shape_xyz
-        sp = [float(s) for s in vol.spacing]
-        if max(sp) - min(sp) < 1e-3:
-            mm = f"{sp[0]:.2g} mm"
-        else:
-            mm = " × ".join(f"{s:.2g}" for s in sp) + " mm"
-        return f"{nx}×{ny}×{nz} · {mm}"
+        size = compact_bytes(getattr(vol, "nbytes", 0))
+        return compact_spacing(vol.spacing) + (f" · {size}" if size else "")
+    info = getattr(entry, "info", None)
+    nbytes = getattr(info, "nbytes", None) if info is not None else None
+    if nbytes:
+        size = compact_bytes(nbytes)
+        return f"未読込 · 約 {size}" if size else "未読込"
     return "未読込"
 
 
@@ -361,90 +387,19 @@ class SeriesDelegate(QtWidgets.QStyledItemDelegate):
             # 全部のカードの名前を測るので、毎回ではなく _update_grid で測った格子を使う
             grid = self.view.list.gridSize()
             return grid if grid.isValid() else self.view.card_size()
-        width = self.view.list.viewport().width() or 200
-        entry = self.view.entry(index.row())
-        if entry is None:
-            return QtCore.QSize(width, ROW_HEIGHT)
-        return QtCore.QSize(width, self.row_layout(entry, width)["height"])
+        # リスト表示では元コードの一覧は隠れていて、木 (series_browser) が描く
+        return QtCore.QSize(self.view.list.viewport().width() or 200, ROW_HEIGHT)
 
     def paint(self, painter, option, index):
         entry = self.view.entry(index.row())
-        if entry is None:
+        if entry is None or self.view.mode != MODE_THUMBS:
             return super().paint(painter, option, index)
         painter.save()
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
         selected = bool(option.state & QtWidgets.QStyle.State_Selected)
         hover = bool(option.state & QtWidgets.QStyle.State_MouseOver)
-        if self.view.mode == MODE_THUMBS:
-            self._paint_card(painter, option.rect, entry, selected, hover)
-        else:
-            self._paint_row(painter, option.rect, entry, selected, hover)
+        self._paint_card(painter, option.rect, entry, selected, hover)
         painter.restore()
-
-    # -- リスト ---------------------------------------------------------------
-    def row_layout(self, entry, width: int) -> dict:
-        """行の中の配置。高さを決める sizeHint と描く _paint_row で同じものを使う。
-
-        x は行の左端からの距離。
-        """
-        loaded = entry.volume is not None
-        base = QtGui.QFont(self.view.list.font())
-        title_font = QtGui.QFont(base)
-        title_font.setWeight(QtGui.QFont.DemiBold if loaded else QtGui.QFont.Normal)
-        small = _small_font(base)
-
-        inner_right = width - 2 - 6               # 行の内側の右端
-        badges = []                               # (文字, 背景, 文字色, 左端)
-        right = inner_right
-        texts = [BADGES[entry.role]] if entry.role in BADGES else []
-        if self.view.is_previewed(entry):
-            texts.append(BADGES["preview"])
-        for text in texts:
-            right -= _badge_width(text, small)
-            badges.append((text, right))
-            right -= 6
-
-        text_left = 2 + 8 + 12 + 8
-        title = ("⧉ " if entry.merged else "") + entry.title
-        title_lines = wrap_text(title, title_font, right - text_left)
-        status_lines = wrap_text(entry_status(entry), small, inner_right - text_left)
-        title_h = max(len(title_lines) * QtGui.QFontMetrics(title_font).lineSpacing(), 18)
-        status_h = len(status_lines) * QtGui.QFontMetrics(small).lineSpacing()
-        height = max(ROW_HEIGHT, 1 + 4 + title_h + 2 + status_h + 5 + 1)
-        return {"title_font": title_font, "small": small, "badges": badges,
-                "text_left": text_left, "title_width": right - text_left,
-                "status_width": inner_right - text_left, "title_lines": title_lines,
-                "status_lines": status_lines, "title_height": title_h, "height": height}
-
-    def _paint_row(self, p, rect, entry, selected, hover):
-        lay = self.row_layout(entry, rect.width())
-        r = rect.adjusted(2, 1, -2, -1)
-        if selected:
-            _rounded(p, r, 5, fill=SELECTION)
-        elif hover:
-            _rounded(p, r, 5, fill=HOVER_BG)
-
-        color = QtGui.QColor.fromRgbF(*self.view.color(entry))
-        loaded = entry.volume is not None
-        sw = QtCore.QRect(r.left() + 8, r.top() + 9, 12, 12)
-        if loaded:
-            _rounded(p, sw, 3, fill=color)
-        else:                           # 未読込は枠だけ
-            _rounded(p, sw.adjusted(1, 1, -1, -1), 3, pen=QtGui.QPen(color, 1.5))
-
-        for text, x in lay["badges"]:
-            _badge(p, text, rect.left() + x, r.top() + 6, lay["small"])
-
-        left = rect.left() + lay["text_left"]
-        p.setPen(QtGui.QColor("#ffffff") if selected else (TEXT if loaded else TEXT_MUTED))
-        # 1 行の名前は元どおり 18px の帯の中央に置く
-        step = QtGui.QFontMetrics(lay["title_font"]).lineSpacing()
-        top = r.top() + 4 + max(0, (18 - step) // 2) if len(lay["title_lines"]) == 1 \
-            else r.top() + 4
-        _draw_lines(p, lay["title_lines"], lay["title_font"], left, top, lay["title_width"])
-        p.setPen(QtGui.QColor("#cfe0f2") if selected else TEXT_FAINT)
-        _draw_lines(p, lay["status_lines"], lay["small"], left,
-                    r.top() + 4 + lay["title_height"] + 2, lay["status_width"])
 
     # -- サムネイル ------------------------------------------------------------
     @staticmethod
@@ -522,6 +477,58 @@ class SeriesDelegate(QtWidgets.QStyledItemDelegate):
 # ---------------------------------------------------------------------------
 # 一覧への取り付け
 # ---------------------------------------------------------------------------
+HEADER_QSS = """
+QLabel#browserTitle { color:#9aa3b2; font-size:11px; font-weight:700; letter-spacing:1px; }
+QLabel#browserCount { color:#6b7383; font-size:11px; }
+QToolButton[segment] { padding:2px 7px; }
+QToolButton#browserAdd {
+    background:transparent; border:1px solid transparent; border-radius:6px; padding:2px 5px; }
+QToolButton#browserAdd:hover { background:#242832; border-color:#383d48; }
+QToolButton#browserAdd:pressed { background:#1d2028; }
+"""
+
+
+def header_icon(shape: str) -> QtGui.QIcon:
+    """見出しのボタンの絵 (list: 横線 / grid: 4 つの四角 / plus: +)。
+
+    押していないときは薄い灰、押したとき (切替がオン) は白。
+    """
+    icon = QtGui.QIcon()
+    states = [("#9aa3b2", QtGui.QIcon.Off), ("#ffffff", QtGui.QIcon.On)]
+    if shape == "plus":
+        states = [("#c3cad6", QtGui.QIcon.Off)]
+    for color, state in states:
+        for scale in (1, 2):
+            size = 14 * scale
+            pix = QtGui.QPixmap(size, size)
+            pix.fill(QtCore.Qt.transparent)
+            p = QtGui.QPainter(pix)
+            p.setRenderHint(QtGui.QPainter.Antialiasing)
+            p.scale(scale, scale)
+            pen = QtGui.QPen(QtGui.QColor(color), 1.5, QtCore.Qt.SolidLine,
+                             QtCore.Qt.RoundCap)
+            p.setPen(pen)
+            if shape == "list":
+                for y in (3.5, 7, 10.5):
+                    p.drawPoint(QtCore.QPointF(2.5, y))
+                    p.drawLine(QtCore.QPointF(5, y), QtCore.QPointF(12, y))
+            elif shape == "grid":
+                p.setPen(QtCore.Qt.NoPen)
+                p.setBrush(QtGui.QColor(color))
+                for x in (2, 8):
+                    for y in (2, 8):
+                        p.drawRoundedRect(QtCore.QRectF(x, y, 4.5, 4.5), 1, 1)
+            else:
+                pen.setWidthF(1.7)
+                p.setPen(pen)
+                p.drawLine(QtCore.QPointF(7, 2.5), QtCore.QPointF(7, 11.5))
+                p.drawLine(QtCore.QPointF(2.5, 7), QtCore.QPointF(11.5, 7))
+            p.end()
+            pix.setDevicePixelRatio(scale)
+            icon.addPixmap(pix, QtGui.QIcon.Normal, state)
+    return icon
+
+
 class SeriesView(QtCore.QObject):
     """SeriesPanel の一覧に、表示の切替・描き方・ダブルクリック読込を足す。"""
 
@@ -556,19 +563,39 @@ class SeriesView(QtCore.QObject):
         if app is not None:
             app.aboutToQuit.connect(self._remove_filter)
 
-        self.empty_hint = QtWidgets.QLabel(
-            "シリーズなし", self.list.viewport())
+        # リスト表示は木 (series_browser.BrowserTree) で見せ、元コードの一覧は隠す。
+        # サムネイル表示は今までどおり元コードの一覧をカードで描く
+        from series_browser import BrowserTree
+        self.tree = BrowserTree(panel, settings=settings, color_fn=self.color,
+                                is_previewed=self.is_previewed)
+        self.tree.itemDoubleClicked.connect(self._on_tree_double_click)
+        self.cache.updated.connect(self.tree.viewport().update)
+        layout = panel.layout()
+        layout.insertWidget(max(layout.indexOf(self.list), 0) + 1, self.tree, 1)
+
+        self.empty_hint = QtWidgets.QLabel("シリーズなし", self.tree.viewport())
         self.empty_hint.setAlignment(QtCore.Qt.AlignCenter)
         self.empty_hint.setWordWrap(True)
         self.empty_hint.setStyleSheet(
             "color:#6b7383; background:transparent; font-size:11px;")
         self.empty_hint.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.tree.viewport().installEventFilter(self)       # empty_hint を作った後で
 
-        self.toggle = self._build_toggle()
-        layout = panel.layout()
-        layout.insertWidget(max(layout.indexOf(self.list), 0), self.toggle)
+        # 見出し (「シリーズ」・件数・表示の切替・追加) を一覧の上に置き、枠の見出しは消す
+        self.toggle = self._build_header()
+        layout.insertWidget(0, self.toggle)
+        if hasattr(panel, "setTitle"):
+            panel.setTitle("")
+            panel.setProperty("browserHeader", True)
+            # 見出しの分の上の余白を詰める (この枠だけ)
+            panel.setStyleSheet("QGroupBox[browserHeader=\"true\"] { margin-top:0px; }")
+        # 一覧の下の情報欄は、木の 2 行目とツールチップで足りるので隠す
+        detail = getattr(panel, "detail", None)
+        if isinstance(detail, QtWidgets.QWidget):
+            detail.hide()
 
-        # 元コードの refresh() のあとで、消えた行のサムネイルを捨てて空の案内を更新する
+        # 元コードの refresh() のあとで、木を作り直し、消えた行のサムネイルを捨て、
+        # 空の案内を更新する
         original_refresh = panel.refresh
 
         def refresh():
@@ -581,29 +608,58 @@ class SeriesView(QtCore.QObject):
         self.set_mode(saved if saved in (MODE_LIST, MODE_THUMBS) else MODE_LIST)
         self._after_refresh()
 
-    # -- 切替ボタン ------------------------------------------------------------
-    def _build_toggle(self) -> QtWidgets.QWidget:
+    # -- 見出し ----------------------------------------------------------------
+    def _build_header(self) -> QtWidgets.QWidget:
         box = QtWidgets.QWidget()
+        box.setObjectName("browserHeader")
+        box.setStyleSheet(HEADER_QSS)
         row = QtWidgets.QHBoxLayout(box)
-        row.setContentsMargins(0, 0, 0, 0)
+        row.setContentsMargins(4, 0, 0, 2)
         row.setSpacing(0)
+        title = QtWidgets.QLabel("シリーズ")
+        title.setObjectName("browserTitle")
+        row.addWidget(title)
+        row.addSpacing(6)
+        self.count_label = QtWidgets.QLabel("")
+        self.count_label.setObjectName("browserCount")
+        row.addWidget(self.count_label)
         row.addStretch(1)
         self.mode_buttons = {}
         group = QtWidgets.QButtonGroup(box)
         group.setExclusive(True)
-        for mode, text, tip, side in (
-                (MODE_LIST, "リスト", "名前と状態を 1 行ずつ並べる", "left"),
-                (MODE_THUMBS, "サムネイル", "読み込んだシリーズを 3D の絵で並べる", "right")):
+        for mode, shape, tip, side in (
+                (MODE_LIST, "list", "リスト: 結合結果の下に元のシリーズを並べる", "left"),
+                (MODE_THUMBS, "grid", "サムネイル: 読み込んだシリーズを 3D の絵で並べる",
+                 "right")):
             b = QtWidgets.QToolButton()
-            b.setText(text)
+            b.setIcon(header_icon(shape))
+            b.setIconSize(QtCore.QSize(14, 14))
             b.setToolTip(tip)
+            b.setAccessibleName(tip.split(":")[0])
             b.setCheckable(True)
             b.setProperty("segment", side)
             b.clicked.connect(lambda _=False, m=mode: self.set_mode(m))
             group.addButton(b)
             row.addWidget(b)
             self.mode_buttons[mode] = b
+        row.addSpacing(6)
+        self.add_button = QtWidgets.QToolButton()
+        self.add_button.setObjectName("browserAdd")
+        self.add_button.setIcon(header_icon("plus"))
+        self.add_button.setIconSize(QtCore.QSize(14, 14))
+        self.add_button.setToolTip("DICOM フォルダを追加…")
+        self.add_button.setAccessibleName("DICOM フォルダを追加")
+        self.add_button.clicked.connect(self._request_add)
+        row.addWidget(self.add_button)
         return box
+
+    def _request_add(self):
+        # 元コードの「追加」ボタンと同じ道を通す (ボタンに付いた処理もそのまま効く)
+        button = getattr(self.panel, "add_btn", None)
+        if isinstance(button, QtWidgets.QAbstractButton):
+            button.click()
+        else:
+            self.panel.add_folder_requested.emit()
 
     def set_mode(self, mode: str):
         self.mode = mode
@@ -622,11 +678,18 @@ class SeriesView(QtCore.QObject):
             lst.setWrapping(False)
             lst.setGridSize(QtCore.QSize())
             lst.setAlternatingRowColors(False)
+        thumbs = mode == MODE_THUMBS
+        lst.setVisible(thumbs)
+        self.tree.setVisible(not thumbs)
+        host = (lst if thumbs else self.tree).viewport()
+        if self.empty_hint.parent() is not host:
+            self.empty_hint.setParent(host)
         self._update_grid()
         if self._settings is not None:
             self._settings.setValue(SETTINGS_KEY, mode)
         lst.doItemsLayout()
         lst.viewport().update()
+        self._show_empty_hint()
 
     def card_size(self) -> QtCore.QSize:
         # 縦のスクロールバーが出ても列の数が変わらないよう、その幅をいつも空けておく。
@@ -661,8 +724,11 @@ class SeriesView(QtCore.QObject):
             if event.type() not in (QtCore.QEvent.Resize, QtCore.QEvent.FontChange):
                 return False
             view_list = getattr(self, "list", None)
+            tree = getattr(self, "tree", None)
             if view_list is not None and obj is view_list.viewport():
                 self._update_grid()
+                self._place_empty_hint()
+            elif tree is not None and obj is tree.viewport():
                 self._place_empty_hint()
         except RuntimeError:
             pass
@@ -672,16 +738,22 @@ class SeriesView(QtCore.QObject):
 
     def _remove_filter(self):
         try:
-            view_list = getattr(self, "list", None)
-            if view_list is not None:
-                view_list.viewport().removeEventFilter(self)
+            for view in (getattr(self, "list", None), getattr(self, "tree", None)):
+                if view is not None:
+                    view.viewport().removeEventFilter(self)
         except RuntimeError:
             pass
         except Exception:                                      # noqa: BLE001
             log.exception("シリーズ一覧のイベントフィルタを外せませんでした")
 
     def _place_empty_hint(self):
-        self.empty_hint.setGeometry(self.list.viewport().rect().adjusted(12, 12, -12, -12))
+        host = self.empty_hint.parentWidget()
+        if host is not None:
+            self.empty_hint.setGeometry(host.rect().adjusted(12, 12, -12, -12))
+
+    def _show_empty_hint(self):
+        self.empty_hint.setVisible(self.list.count() == 0)
+        self._place_empty_hint()
 
     # -- 元コードの一覧から読むもの --------------------------------------------
     def entry(self, row: int):
@@ -718,13 +790,28 @@ class SeriesView(QtCore.QObject):
             self.list.viewport().update()
 
     def _after_refresh(self):
-        self.cache.forget_except([e.volume for e in self.panel.entries])
-        self.empty_hint.setVisible(self.list.count() == 0)
-        self._place_empty_hint()
+        entries = self.panel.entries
+        self.cache.forget_except([e.volume for e in entries])
+        self.tree.rebuild()
+        self._show_empty_hint()
         self._update_grid()       # 名前が変わるとカードの高さも変わる
+        self.count_label.setText(str(len(entries)) if entries else "")
+        # 一覧が空のときだけ大きな「追加」ボタンを出す (最初の一歩)。
+        # 1 件でもあれば見出しの「+」で足りる
+        button = getattr(self.panel, "add_btn", None)
+        if isinstance(button, QtWidgets.QWidget):
+            button.setVisible(not entries)
+
+    def _on_tree_double_click(self, item, _column=0):
+        from series_browser import ROW_ROLE
+        row = item.data(0, ROW_ROLE)
+        if row is not None and row >= 0:
+            self._load_row(int(row))
 
     def _on_double_click(self, item):
-        row = self.list.row(item)
+        self._load_row(self.list.row(item))
+
+    def _load_row(self, row: int):
         entry = self.entry(row)
         if entry is not None and entry.volume is None and entry.info is not None \
                 and self.panel.load_btn.isEnabled():

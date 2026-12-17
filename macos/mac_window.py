@@ -21,6 +21,7 @@
 6. 視点のボタン (前/後/…/全体) の代わりに、3D ビューの右上にビューキューブを置く
    (view_cube.py)。元コードの左下の小さな XYZ 軸は、3D ビューの真ん中に大きく
    描く (center_axes.py)。
+7. 3D ビューで Moving をつかんで動かす移動ハンドルと、左下の重なり誤差 (move_gizmo.py)
 """
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ from center_axes import install_center_axes
 from mac_controls import (clarify_nudge_buttons, clarify_series_buttons, clarify_view_toolbar,
                           trim_labels)
 from mac_style import apply_app_theme, hide_collapsed_frame, mark_primary_buttons
+from move_gizmo import install_move_gizmo
 from series_view import SeriesView
 from updater_ui import install_update_action
 from view_cube import install_view_cube
@@ -242,6 +244,7 @@ class MacMainWindow(MainWindow):
         clarify_series_buttons(self.series_panel)
         self.view_cube = install_view_cube(self.viewer3d)
         self.center_axes = install_center_axes(self.viewer3d)
+        self.move_gizmo = install_move_gizmo(self)
         clarify_view_toolbar(self, hide_views=self.view_cube is not None)
         trim_labels(self)
         clarify_nudge_buttons(self)               # trim_labels の後 (短くした名前を使う)

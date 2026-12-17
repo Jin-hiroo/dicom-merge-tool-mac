@@ -22,7 +22,7 @@ Branch: `fusion/measure`
     現在の視点を保存…, a list of saved views, and 削除. Restoring flies the camera with the same
     duration and easing as the ViewCube. Stored in QSettings (`view/named_views`) and in the
     session settings (`named_views`, merged on restore).
-- Tests: `tests/test_measure.py` (16 tests: pure functions plus event-level integration).
+- Tests: `tests/test_measure.py` (23 tests: pure functions plus event-level integration).
 - `tests/conftest.py` (new): after each test, deletes closed top-level main windows through Qt.
   Without it, Python's cyclic GC destroys closed `MacMainWindow`s at an arbitrary moment and VTK
   crashes the process. This already happens on the baseline: `gc.collect()` after closing a
@@ -34,7 +34,24 @@ Branch: `fusion/measure`
 
 ## Test result
 
-Full suite: 94 passed, 2 failed (the known Windows-only `test_updater` failures).
+Full suite: 101 passed, 2 failed (the known Windows-only `test_updater` failures).
+
+## Codex review (round 1) and fixes
+
+1. Measurements survived series replacement: 3D measurements whose surface actor left the
+   renderer are dropped on the next render; 2D measurements are cleared when `set_volumes`
+   gets other volumes or `clear()` runs.
+2. 2D geometry was recomputed from the current volumes while upstream may keep an old image:
+   geometry is now remembered per canvas when `set_image` installs an image.
+3. A drag with a single move event did not rotate, and a displaced release placed a point:
+   the threshold-crossing move is passed on after starting rotation; release checks distance.
+4. Queued button callback could run after the window was deleted: it now uses a single-shot
+   timer owned by the 3D view, stopped on detach.
+5. Camera validation: parallel scale and view angle must be finite and in range; overflow caught.
+6. Picker and locator cache kept removed meshes: released on clear, surface change and detach.
+7. The 削除 submenu piled up on each menu refresh: old submenus are removed first.
+8. The clear action stayed disabled after the first point: pending changes notify the controller.
+9. The gap between the two buttons acted as a button: hit testing is limited to the icons.
 
 ## Left / notes
 

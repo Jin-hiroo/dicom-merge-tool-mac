@@ -31,6 +31,7 @@
    4 分割) を切り替えられるようにする (view_bar.py)。バーが作れなければ元の
    ツールバーを折り返して使う (1.)。
 7. ウィンドウの下 (進捗の行の上) に操作の履歴の帯を置く (timeline.py)。
+7. 3D ビューで Moving をつかんで動かす移動ハンドルと、左下の重なり誤差 (move_gizmo.py)
 """
 from __future__ import annotations
 
@@ -45,6 +46,7 @@ from mac_controls import (clarify_nudge_buttons, clarify_series_buttons, clarify
                           trim_labels)
 from mac_style import (apply_app_theme, hide_collapsed_frame, mark_primary_buttons,
                        match_view_background)
+from move_gizmo import install_move_gizmo
 from series_browser import install_series_browser
 from series_view import SeriesView
 from timeline import install_timeline
@@ -259,6 +261,7 @@ class MacMainWindow(MainWindow):
         clarify_series_buttons(self.series_panel)
         self.view_cube = install_view_cube(self.viewer3d)
         self.center_axes = install_center_axes(self.viewer3d)
+        self.move_gizmo = install_move_gizmo(self)
         clarify_view_toolbar(self, hide_views=self.view_cube is not None)
         self.view_bar = install_view_bar(self)    # 上のツールバーを 3D の下のバーへ移す
         trim_labels(self)

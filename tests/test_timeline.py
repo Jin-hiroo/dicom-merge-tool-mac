@@ -138,6 +138,12 @@ def test_from_dict_drops_broken_items():
     assert History.from_dict({"version": 1e999}).events == []          # int にできない
     big = History.from_dict({"version": 1, "current": 1e999, "events": [{"kind": "load"}]})
     assert big.current == 0
+    huge = History.from_dict({"version": 1, "events": [
+        {"kind": "load", "title": "A"},
+        {"kind": "align", "values": _vals(tx=10 ** 400)},              # float にできない
+        {"kind": "align", "values": _vals(), "center": [10 ** 400, 0, 0]}]})
+    assert [e["kind"] for e in huge.events] == ["load", "align"]
+    assert "center" not in huge.events[1]
 
 
 def test_history_is_capped():

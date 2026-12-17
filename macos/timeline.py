@@ -92,7 +92,7 @@ def clean_values(values) -> dict | None:
         return None
     try:
         vals = {k: float(values[k]) for k in TRANSFORM_KEYS}
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):   # 10**400 は float にできない
         return None
     return vals if all(math.isfinite(v) for v in vals.values()) else None
 
@@ -101,7 +101,7 @@ def clean_numbers(raw, n: int) -> list | None:
     """長さ n の有限な数の並び (初期配置の 4x4 や回転の中心) にそろえる。"""
     try:
         flat = [float(v) for v in raw]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if len(flat) != n or not all(math.isfinite(v) for v in flat):
         return None
@@ -771,7 +771,7 @@ def merge_note(info) -> str:
         return ""
     try:
         return f"継ぎ目 {info['seam_axis']} 軸 / 重複 {float(info['overlap_mm']):.1f} mm"
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return ""
 
 
@@ -1077,7 +1077,7 @@ def _flat(value) -> list | None:
     try:
         import numpy as np
         return [float(v) for v in np.asarray(value, float).ravel()]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

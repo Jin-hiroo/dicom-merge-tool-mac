@@ -461,3 +461,23 @@ def test_hidden_bar_does_not_block_gizmo_handles(qapp):
     bar._sync()
     assert bar.rect is not None and bar.renderer.GetDraw() and gizmo._covered(*point)
     window.close()
+
+
+@needs_screen
+def test_view_menu_reaches_bar_controls_when_bar_is_hidden(qapp):
+    """バーを出せないほど小さいビューでも、表示メニューから透過・断面・表示スタイルに届く。"""
+    window = _window()
+    bar = window.view_bar
+    view = next(a.menu() for a in window.menuBar().actions() if a.text() == "表示")
+    texts = [a.text() for a in view.actions()]
+    assert "Moving の透過…" in texts and "断面…" in texts and "表示スタイル" in texts
+    window.viewer3d.interactor.resize(150, 120)
+    bar._sync()
+    assert bar.rect is None
+    bar.menu_actions["section"].trigger()
+    assert bar.clip_popover.isVisible()
+    bar.clip_popover.hide()
+    bar.menu_actions["opacity"].trigger()
+    assert bar.opacity_popover.isVisible()
+    bar.opacity_popover.hide()
+    window.close()

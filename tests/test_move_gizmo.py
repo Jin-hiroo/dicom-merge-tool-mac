@@ -611,3 +611,25 @@ def test_entering_measure_cancels_drag_without_applying(qapp):
     qapp.processEvents()
     assert panel.transform.values() == before
     window.close()
+
+
+def test_measure_cancels_drag_even_after_controls_were_disabled(qapp):
+    """ドラッグ中に操作できなくなってから計測を始めても、動きは残さず、ボタンも押せないまま。"""
+    window = _window(qapp)
+    measure = window.measure
+    if measure is None:
+        pytest.skip("計測なし")
+    panel = window.align_panel
+    before = panel.transform.values()
+    gizmo, start, direction = _start_tx_drag(window)
+    _send(window, "MouseMoveEvent", *(start + direction * 40))
+    gizmo._apply_pending()
+    assert panel.transform.values()["tx"] > before["tx"]
+    panel.set_enabled_controls(False)                         # 処理が始まった等
+    measure.action.setChecked(True)
+    qapp.processEvents()
+    assert gizmo.drag is None
+    assert panel.transform.values() == before
+    assert len(panel.undo_stack._undo) == 0
+    assert not panel.undo_btn.isEnabled() and not panel.redo_btn.isEnabled()
+    window.close()

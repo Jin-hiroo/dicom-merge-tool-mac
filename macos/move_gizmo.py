@@ -1091,13 +1091,21 @@ class MoveGizmo:
         self._pending = None               # まだ入れていない動きは捨てる
         external = bool(drag.get("external")) \
             or not _same(self.panel.transform.values(), drag["applied"])
-        if not external and drag["pushed"] and self.can_drag():
+        if not external and drag["pushed"]:
+            # 最後に値を入れたのが自分なら、途中で操作できなくなっていても戻す
+            # (戻さないと、取り消したはずの動きが残り、「元に戻す」にも積まれたままになる)
+            controls = self.can_drag()
             self.panel.transform.set_values(**drag["start"])
             drag["applied"] = self.panel.transform.values()
             self.panel._refresh_values()
             self._emitting = True
             try:
-                self.panel._emit()
+                if controls:
+                    self.panel._emit()
+                else:
+                    # _emit は「元に戻す」のボタンを押せるようにしてしまうので、
+                    # 操作できない間は値が変わったことだけを知らせる
+                    self.panel.transform_changed.emit()
             finally:
                 self._emitting = False
         # 元の位置に戻っていれば、_end が積んだ 1 回を取り消して履歴を戻す

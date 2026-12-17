@@ -1165,8 +1165,33 @@ class ViewBar(QtCore.QObject):
 
     # -- 押したとき ---------------------------------------------------------
     def _anchor(self, name: str) -> QtCore.QPoint:
+        if self.rect is None:
+            # バーを出せない (3D ビューが小さい): 3D ビューの下の真ん中から出す
+            return self.interactor.mapToGlobal(
+                QtCore.QPoint(self.interactor.width() // 2, self.interactor.height()))
         rect = self.item_rect(name)
         return self.interactor.mapToGlobal(QtCore.QPoint(rect.center().x(), rect.top()))
+
+    def add_to_menu_bar(self):
+        """「表示」メニューからも透過・断面・表示スタイルを開けるようにする。
+
+        3D ビューが小さくてバーを出せないときも、これらに届くように (特に、断面を
+        入れたまま小さくすると、ほかに切る方法が無くなる)。
+        """
+        bar = self.window.menuBar()
+        menu = next((a.menu() for a in bar.actions()
+                     if a.menu() is not None and a.text().replace("&", "") == "表示"), None)
+        if menu is None:
+            menu = bar.addMenu("表示")
+        if menu.actions():
+            menu.addSeparator()
+        self.menu_actions = {}
+        for name, text in (("opacity", "Moving の透過…"), ("section", "断面…")):
+            action = menu.addAction(text)
+            action.triggered.connect(lambda _=False, n=name: self.activate(n))
+            self.menu_actions[name] = action
+        self.style_menu.setTitle("表示スタイル")
+        menu.addMenu(self.style_menu)
 
     def activate(self, name: str):
         w = self.window
@@ -1244,6 +1269,10 @@ def install_view_bar(window) -> ViewBar | None:
     from mac_controls import keep_hidden
     keep_hidden(row)
     bar.toolbar_row = row
+    try:
+        bar.add_to_menu_bar()
+    except Exception:                                  # noqa: BLE001
+        log.exception("表示メニューに透過・断面を足せませんでした")
     if layouts is not None:
         layouts.add_to_menu_bar()
         layouts.changed.connect(lambda _name: bar.redraw())

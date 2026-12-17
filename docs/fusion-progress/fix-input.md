@@ -30,7 +30,8 @@ on every step.
   - New `cancel_drag()`: stops the drag, drops the motion not yet applied, puts the transform back to the values
     at the start of the drag and restores the undo / redo history (through the existing "returned to start" path
     in `_end`). If something else changed the values during the drag (undo, a key nudge), that change wins and
-    nothing is reverted.
+    nothing is reverted. If the controls were disabled during the drag (busy), it still reverts (the gizmo owns
+    the last value) but only emits `transform_changed`, so the undo / redo buttons stay disabled.
 - `macos/measure.py`: `MeasureController.set_active(True)` calls `window.move_gizmo.cancel_drag()` before
   measuring starts (M key, ruler button or menu).
 
@@ -55,9 +56,10 @@ on every step.
   it is hidden (same fallback as a too-narrow view).
 - Fallback decision: when nothing fits, the bar is hidden. Showing upstream's old toolbar instead is not possible
   any more at that point (its controls were moved into the bar's popovers) and toggling the toolbar would change
-  the 3D view height and could oscillate. While hidden: Fixed / Moving visibility is still in the Browser eye
-  icons and layouts in 表示 > レイアウト / Alt+1..4; opacity, section and display style are not reachable until
-  the view is larger (open item below).
+  the 3D view height and could oscillate. So that nothing becomes unreachable, the bar also adds
+  表示 > Moving の透過… / 断面… / 表示スタイル (`ViewBar.add_to_menu_bar`); with no bar, the popovers open from
+  the bottom center of the 3D view. Fixed / Moving visibility stays in the Browser eye icons, layouts in
+  表示 > レイアウト / Alt+1..4.
 
 ## Tests (each fails on 7ed4605)
 
@@ -69,7 +71,25 @@ on every step.
 - `tests/test_view_bar.py`: `test_place_bar_avoids_cube_and_measure_buttons`,
   `test_short_view_bar_leaves_measure_buttons_clickable` (320 x 168), `test_hidden_bar_does_not_block_gizmo_handles`.
 
+- Added after the Codex review: `test_measure_cancels_drag_even_after_controls_were_disabled`,
+  `test_view_menu_reaches_bar_controls_when_bar_is_hidden`.
+
+Full suite: 2 failed (the known Windows-only `test_updater` failures), the rest pass.
+`tests/test_measure.py::test_named_views_fly_persist_and_session` failed twice in full-file runs and passed on
+re-run and alone: the test uses the fixed QSettings scope `head3Dv1/test-measure`, which other workers' test
+processes on this machine clear at the same time. Not related to this change.
+
+## Codex review
+
+1. P2 fixed: a drag canceled after the controls became disabled stayed applied and on the undo stack.
+2. P2 fixed: with the bar hidden, opacity / section / style were unreachable (menu entries added).
+3. P3 not fixed (open item): a canceled gizmo drag leaves an alignment entry in the Timeline.
+
 ## Open items
 
-- When the 3D view is too small for the bar, opacity / section / display style have no other entry point.
+- Timeline (timeline.py, not owned here): the gizmo applies values live, and the Timeline records every
+  `transform_changed`. A canceled drag therefore leaves an alignment entry with the start values (after a load
+  entry it is a new entry, which can push out an old one at the history limit). The same already happens on
+  7ed4605 when a drag returns to its start, and on undo. A fix belongs in the Timeline / gizmo contract
+  (e.g. record gizmo changes only when the drag commits).
 - Not checked on a real Mac (Windows only). The keypad-modifier handling follows Qt's documented macOS behaviour.

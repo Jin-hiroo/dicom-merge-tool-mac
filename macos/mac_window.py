@@ -49,7 +49,7 @@ from mac_controls import (clarify_nudge_buttons, clarify_series_buttons, clarify
 from mac_style import (apply_app_theme, hide_collapsed_frame, mark_primary_buttons,
                        match_view_background)
 from measure import install_measure
-from move_gizmo import install_move_gizmo
+from move_gizmo import install_drag_settling, install_move_gizmo
 from series_browser import install_series_browser
 from series_view import SeriesView
 from timeline import install_timeline
@@ -277,5 +277,8 @@ class MacMainWindow(MainWindow):
             self.workflow_steps.step_changed.connect(lambda _key: self.viewer3d.render())
         self.document_title = install_document_title(self)
         self.timeline = install_timeline(self)
+        if self.move_gizmo is not None:
+            # 保存・復元を包むものの中でいちばん外側に置く (履歴・題名より先にドラッグを決める)
+            install_drag_settling(self, self.move_gizmo)
         fit_to_screen(self)
         install_update_action(self)

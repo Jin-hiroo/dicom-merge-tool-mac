@@ -135,6 +135,9 @@ def test_from_dict_drops_broken_items():
     assert History.from_dict({"version": 2, "events": [{"kind": "load"}]}).events == []
     assert History.from_dict({"version": "?"}).events == []
     assert History.from_dict(None).current == -1
+    assert History.from_dict({"version": 1e999}).events == []          # int にできない
+    big = History.from_dict({"version": 1, "current": 1e999, "events": [{"kind": "load"}]})
+    assert big.current == 0
 
 
 def test_history_is_capped():

@@ -102,7 +102,12 @@ def test_merge_number_and_labels():
     assert tl.event_label(h.events[1]) == "結合 #2"          # 番号が無ければ数える
     tip = tl.event_tooltip(h.events[0])
     assert "+4.00" in tip and "継ぎ目 Z 軸" in tip
-    assert tl.merge_number("結合結果 #" + "9" * 5000, 7) == 7   # int にできない桁数
+    limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)                # 環境変数で外されていても確かめる
+    try:
+        assert tl.merge_number("結合結果 #" + "9" * 5000, 7) == 7   # int にできない桁数
+    finally:
+        sys.set_int_max_str_digits(limit)
     h.add_export("STL", "/home/me/out/head.stl", "結合結果 #3")
     assert tl.event_label(h.events[-1]) == "STL"
     assert "head.stl" in tl.event_tooltip(h.events[-1])
@@ -524,6 +529,11 @@ def test_extreme_saved_center_is_not_applied(window):
     before = w.align_panel.transform.values()
     w.timeline.activate(align)
     assert w.align_panel.transform.values() == before
+
+    # 中心が逆向きに極端でも、桁あふれを例外にする設定で落ちずに断る
+    with np.errstate(all="raise"):
+        out = tl.adjust_for_center(_vals(rz=180.0), [1.5e308, 0, 0], [-1.5e308, 0, 0])
+    assert tl.clean_values(out) is None
 
 
 def _legacy_session(volume_title=MERGED):

@@ -1102,10 +1102,13 @@ def adjust_for_center(values: dict, old_center, new_center) -> dict:
     from app.core.transform import RigidTransform
     old = np.asarray(old_center, float)
     new = np.asarray(new_center, float)
-    if old.shape != (3,) or new.shape != (3,) or np.allclose(old, new):
+    if old.shape != (3,) or new.shape != (3,):
         return dict(values)
-    r = RigidTransform(**{k: values[k] for k in ("rx", "ry", "rz")}).rotation()
-    with np.errstate(over="ignore", invalid="ignore"):   # 有限でない結果は呼ぶ側で断る
+    # 極端な中心では比べるだけでも桁があふれる。有限でない結果は呼ぶ側で断る
+    with np.errstate(over="ignore", invalid="ignore"):
+        if np.allclose(old, new):
+            return dict(values)
+        r = RigidTransform(**{k: values[k] for k in ("rx", "ry", "rz")}).rotation()
         t = np.array([values["tx"], values["ty"], values["tz"]], float) + (np.eye(3) - r) @ (old - new)
     out = dict(values)
     out.update(tx=float(t[0]), ty=float(t[1]), tz=float(t[2]))

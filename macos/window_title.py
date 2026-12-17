@@ -17,6 +17,9 @@
   出ない作りなので、復元しただけで「変更あり」にはならない
 - セッションに保存される設定 (元コードの _collect_settings が集めるもの) の
   入力欄の変更。元コードが _apply_settings で値を戻している間は印を付けない
+- Mac 側で _collect_settings に足したもの (操作の履歴、名前付きビュー) の変更。
+  それぞれが出す session_changed シグナルを watch() で繋ぐ。入力欄と同じく、
+  セッションの復元中と保存の処理中は印を付けない
 """
 from __future__ import annotations
 
@@ -37,6 +40,8 @@ CHANGING_SIGNALS = (
     ("series_panel", "color_changed"),
     ("segment_panel", "apply_requested"),
 )
+# session_changed シグナルを持つ Mac 側の機能 (ウィンドウの属性名)。題名より先に付くもの
+SESSION_SOURCES = ("measure",)
 # セッションに保存される設定の入力欄 (パネルの属性名, 入力欄の属性名)。
 # 元コードの _collect_settings と同じものを並べる
 SETTINGS_WIDGETS = (
@@ -91,8 +96,12 @@ class DocumentTitle:
         self.app_name = app_name
         self.autosave_dir = autosave_dir
         self.name = ""
-        self._applying = 0               # 元コードが設定を戻している間は 1 以上
+        # 元コードが設定を戻している間 (復元) と、セッションを保存している間は 1 以上
+        self._applying = 0
+        self.revision = 0                # 変更の印を付けるたびに増える
+        self._save_revision = None       # 保存を始めた (中身を集めた) ときの revision
         self._wrap_session()
+        self._wrap_start()
         self._wrap_apply_settings()
         for name in CHANGING_CALLBACKS:
             self._wrap(name)
@@ -105,13 +114,25 @@ class DocumentTitle:
             signal = _change_signal(widget) if widget is not None else None
             if signal is not None:
                 signal.connect(self._on_setting_changed)
+        # 先に付いた Mac 側の機能 (名前付きビュー)。後から付くもの (履歴) は自分で watch する
+        for attr in SESSION_SOURCES:
+            self.watch(getattr(getattr(window, attr, None), "session_changed", None))
         self.update()
+
+    def watch(self, signal):
+        """セッションに保存される Mac 側の値が変わったら出るシグナルを繋ぐ。
+
+        入力欄の変更と同じ扱い (復元中と保存中は印を付けない)。
+        """
+        if signal is not None:
+            signal.connect(self._on_setting_changed)
 
     # ------------------------------------------------------------------
     def update(self):
         self.window.setWindowTitle(document_title(self.name, self.app_name))
 
     def mark_modified(self, *_):
+        self.revision += 1
         self.window.setWindowModified(True)
 
     def _on_setting_changed(self, *_):
@@ -139,18 +160,42 @@ class DocumentTitle:
         setattr(self.window, name, wrapped)
 
     def _wrap_apply_settings(self):
-        original = getattr(self.window, "_apply_settings", None)
-        if original is None:
-            return
+        """設定を戻す処理 (復元) と集める処理 (保存) の間は、値が変わっても印にしない。"""
+        for name in ("_apply_settings", "_collect_settings"):
+            original = getattr(self.window, name, None)
+            if original is None:
+                continue
+            setattr(self.window, name, self._quiet(original))
 
-        def apply_settings(*args, **kwargs):
+    def _quiet(self, original):
+        def quiet(*args, **kwargs):
             self._applying += 1
             try:
                 return original(*args, **kwargs)
             finally:
                 self._applying -= 1
+        return quiet
 
-        self.window._apply_settings = apply_settings
+    def _wrap_start(self):
+        """セッションの保存を始めたときの revision を覚える。
+
+        元コードは保存の中身 (一覧と _collect_settings) を _start を呼ぶ前に集めるので、
+        _start の時点の revision が保存される中身に当たる。保存の処理中に変えたものは
+        保存されないので、完了したときに未保存の印を消さない。
+        """
+        original = getattr(self.window, "_start", None)
+        if original is None:
+            return
+
+        def start(worker, *args, **kwargs):
+            runner = getattr(self.window, "runner", None)
+            # 処理中で断られる保存は、動いている保存の revision を上書きしない
+            if type(worker).__name__ == "SaveSessionWorker" \
+                    and not getattr(runner, "busy", False):
+                self._save_revision = self.revision
+            return original(worker, *args, **kwargs)
+
+        self.window._start = start
 
     def _wrap_session(self):
         window = self.window
@@ -161,9 +206,19 @@ class DocumentTitle:
             return
 
         def on_saved(info, *args, **kwargs):
-            value = saved(info, *args, **kwargs)
+            # 元コードは保存の結果を知らせる窓を開く (その間に動くものは保存の一部)
+            self._applying += 1
+            try:
+                value = saved(info, *args, **kwargs)
+            finally:
+                self._applying -= 1
             if info:
-                self.set_document(session_name(info.get("folder"), self.autosave_dir))
+                # 保存の中身を集めた後に変えたものがあれば、未保存の印を残す
+                started = self._save_revision
+                changed_since = started is not None and self.revision != started
+                self.set_document(session_name(info.get("folder"), self.autosave_dir),
+                                  modified=changed_since)
+            self._save_revision = None
             return value
 
         def on_loaded(data, *args, **kwargs):

@@ -90,6 +90,22 @@ def label_offset(p0, p1, size, pad: float = 6.0) -> np.ndarray:
     return normal * (abs(normal[0]) * w / 2 + abs(normal[1]) * h / 2 + pad)
 
 
+def button_rect(view_w: float, view_h: float, cube: bool = True) -> tuple:
+    """キューブの下の 2 つのボタン (すき間を含む) の四角 (x, y, 幅, 高さ)。
+
+    3D ビューの論理ピクセル、左上が 0。ビューキューブが無ければ右上の角に置く。
+    表示バー (view_bar.py) もこれを読んで、ボタンを避けて置く。
+    """
+    bw, bh = 2 * BUTTON + BUTTON_GAP, BUTTON
+    if cube:
+        x = view_w - CUBE_MARGIN - CUBE_SIZE / 2 - bw / 2
+        y = CUBE_MARGIN + CUBE_SIZE + 2
+    else:
+        x = view_w - CUBE_MARGIN - bw
+        y = CUBE_MARGIN
+    return x, y, bw, bh
+
+
 def interpolate_camera(start: dict, end: dict, t: float) -> dict:
     """2 つのカメラの間 (t = 0..1)。向きは球面補間、距離は比で、焦点は直線で動かす。
 
@@ -551,16 +567,14 @@ class Measure3D:
             actor.GetProperty().SetLineWidth(width * ratio)
         self._sync_labels(segments, ratio)
 
+    def button_rect(self, view_w: float, view_h: float) -> tuple:
+        """キューブの下のボタンの四角 (論理ピクセル、左上が 0)。button_rect() を参照。"""
+        return button_rect(view_w, view_h, self.cube is not None)
+
     def _place_buttons(self, w: int, h: int, ratio: float):
-        bw, bh = (2 * BUTTON + BUTTON_GAP) * ratio, BUTTON * ratio
-        m = CUBE_MARGIN * ratio
-        if self.cube is not None:
-            cx = w - m - CUBE_SIZE * ratio / 2
-            top = h - m - CUBE_SIZE * ratio - 2 * ratio
-        else:
-            cx = w - m - bw / 2
-            top = h - m
-        x0, y0 = cx - bw / 2, top - bh
+        x, y, bw, bh = (v * ratio for v in self.button_rect(w / ratio, h / ratio))
+        x0, top = x, h - y                 # VTK の向き (下が 0) に直す
+        y0 = top - bh
         self.buttons.SetViewport(max(0.0, x0 / w), max(0.0, y0 / h),
                                  min(1.0, (x0 + bw) / w), min(1.0, top / h))
 
@@ -1240,6 +1254,13 @@ class MeasureController(QtCore.QObject):
 
     # -- 計測 -----------------------------------------------------------------
     def set_active(self, on: bool):
+        if on:
+            # 移動ハンドル (move_gizmo.py) をドラッグしている途中なら、動かさずに取り消す。
+            # 計測中のハンドルは隠れて押せなくなる (MoveGizmo.measuring)
+            gizmo = getattr(self.window, "move_gizmo", None)
+            cancel = getattr(gizmo, "cancel_drag", None)
+            if callable(cancel):
+                cancel()
         self.tool3d.set_active(on)
         if self.tool2d is not None:
             self.tool2d.set_active(on)

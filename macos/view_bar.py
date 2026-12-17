@@ -39,6 +39,7 @@ Alt+1..4 (macOS では Option+1..4) でも切り替えられる。
 from __future__ import annotations
 
 import logging
+import math
 import weakref
 
 import numpy as np
@@ -148,24 +149,32 @@ def item_at(x: float, y: float, slots) -> str | None:
 
 
 def place_bar(view_w: int, view_h: int, bar_w: int, bar_h: int,
-              avoid: tuple[int, int, int, int] | None = None) -> tuple[int, int, int, int] | None:
+              avoid=None) -> tuple[int, int, int, int] | None:
     """3D ビュー (論理ピクセル、左上が 0) の中のバーの位置 (x, y, 幅, 高さ)。
 
-    下の真ん中に置く。avoid (ビューキューブの四角) に重なるなら左へずらし、
-    それでも収まらない (とても狭い) ときは None (バーを出さない)。
+    下の真ん中に置く。avoid (ビューキューブやその下のボタンの四角。1 つの四角か、
+    四角の並び) に重なるなら左へずらし、それでも収まらない (とても狭い・低い)
+    ときは None (バーを出さない)。
     """
     if bar_w + 2 * GAP > view_w or bar_h + BOTTOM + GAP > view_h:
         return None
+    if avoid is None:
+        rects = []
+    elif len(avoid) == 4 and not isinstance(avoid[0], (tuple, list)):
+        rects = [tuple(avoid)]
+    else:
+        rects = [tuple(r) for r in avoid if r is not None]
     x = (view_w - bar_w) // 2
     y = view_h - BOTTOM - bar_h
-    if avoid is not None:
-        ax, ay, aw, ah = avoid
-        overlap = x < ax + aw and ax < x + bar_w and y < ay + ah and ay < y + bar_h
-        if overlap:
-            x = ax - GAP - bar_w
-            if x < GAP:
-                return None
-    return x, y, bar_w, bar_h
+    for _ in range(len(rects) + 1):     # 左へずらすだけなので、四角の数だけ回れば決まる
+        hits = [(ax, ay, aw, ah) for ax, ay, aw, ah in rects
+                if x < ax + aw and ax < x + bar_w and y < ay + ah and ay < y + bar_h]
+        if not hits:
+            return x, y, bar_w, bar_h
+        x = int(math.floor(min(ax for ax, _ay, _aw, _ah in hits))) - GAP - bar_w
+        if x < GAP:
+            return None
+    return None
 
 
 # -- 絵 ---------------------------------------------------------------------
@@ -795,6 +804,7 @@ class ViewBar(QtCore.QObject):
         self.renderer = vtk.vtkRenderer()
         self.renderer.InteractiveOff()
         self.renderer.SetLayer(3)             # ビューキューブ (レイヤー 2) よりさらに手前
+        self.renderer.SetDraw(0)              # 置き場所が決まるまでは描かない (_sync)
         self.texture = vtk.vtkTexture()
         self.texture.InterpolateOn()
         self.actor = self._make_actor()
@@ -991,17 +1001,27 @@ class ViewBar(QtCore.QObject):
         except Exception:                              # noqa: BLE001
             return 1.0
 
-    def _avoid(self, view_w: int):
-        if self.cube is None:
-            return None
-        from view_cube import MARGIN, SIZE
-        return (view_w - MARGIN - SIZE, MARGIN, SIZE, SIZE)
+    def _avoid(self, view_w: int, view_h: int) -> list:
+        """バーを重ねてはいけない四角: ビューキューブと、その下の計測・名前付きビューの
+        ボタン (measure.py が置き場所を出す)。"""
+        rects = []
+        if self.cube is not None:
+            from view_cube import MARGIN, SIZE
+            rects.append((view_w - MARGIN - SIZE, MARGIN, SIZE, SIZE))
+        measure = getattr(self.window, "measure", None)
+        tool = getattr(measure, "tool3d", None)
+        if hasattr(tool, "button_rect"):
+            try:
+                rects.append(tuple(tool.button_rect(view_w, view_h)))
+            except Exception:                          # noqa: BLE001
+                log.debug("計測のボタンの位置を読めませんでした", exc_info=True)
+        return rects
 
     def layout_bar(self):
         """3D ビューの大きさからバーの位置を決める (論理ピクセル)。"""
         view_w, view_h = self.interactor.width(), self.interactor.height()
         self.rect = place_bar(view_w, view_h, bar_width(self.items), BAR_H,
-                              self._avoid(view_w))
+                              self._avoid(view_w, view_h))
         return view_w, view_h
 
     def _sync(self, *_):
@@ -1011,9 +1031,15 @@ class ViewBar(QtCore.QObject):
             return
         view_w, view_h = self.layout_bar()
         if self.rect is None or view_w <= 0 or view_h <= 0:
+            # 置けない: 絵を消すだけでなくレンダラーも描かない。前の置き場所のまま
+            # 描くものとして残ると、移動ハンドル (move_gizmo.py) がそこを手前の部品と
+            # みなし、見えているハンドルをつかめなくなる
+            self.rect = None
             self.actor.VisibilityOff()
+            self.renderer.SetDraw(0)
             self._set_hover(None, render=False)
             return
+        self.renderer.SetDraw(1)
         ratio = self._pixel_ratio()
         states = self.states()
         x, y, w, h = self.rect
@@ -1139,8 +1165,33 @@ class ViewBar(QtCore.QObject):
 
     # -- 押したとき ---------------------------------------------------------
     def _anchor(self, name: str) -> QtCore.QPoint:
+        if self.rect is None:
+            # バーを出せない (3D ビューが小さい): 3D ビューの下の真ん中から出す
+            return self.interactor.mapToGlobal(
+                QtCore.QPoint(self.interactor.width() // 2, self.interactor.height()))
         rect = self.item_rect(name)
         return self.interactor.mapToGlobal(QtCore.QPoint(rect.center().x(), rect.top()))
+
+    def add_to_menu_bar(self):
+        """「表示」メニューからも透過・断面・表示スタイルを開けるようにする。
+
+        3D ビューが小さくてバーを出せないときも、これらに届くように (特に、断面を
+        入れたまま小さくすると、ほかに切る方法が無くなる)。
+        """
+        bar = self.window.menuBar()
+        menu = next((a.menu() for a in bar.actions()
+                     if a.menu() is not None and a.text().replace("&", "") == "表示"), None)
+        if menu is None:
+            menu = bar.addMenu("表示")
+        if menu.actions():
+            menu.addSeparator()
+        self.menu_actions = {}
+        for name, text in (("opacity", "Moving の透過…"), ("section", "断面…")):
+            action = menu.addAction(text)
+            action.triggered.connect(lambda _=False, n=name: self.activate(n))
+            self.menu_actions[name] = action
+        self.style_menu.setTitle("表示スタイル")
+        menu.addMenu(self.style_menu)
 
     def activate(self, name: str):
         w = self.window
@@ -1218,6 +1269,10 @@ def install_view_bar(window) -> ViewBar | None:
     from mac_controls import keep_hidden
     keep_hidden(row)
     bar.toolbar_row = row
+    try:
+        bar.add_to_menu_bar()
+    except Exception:                                  # noqa: BLE001
+        log.exception("表示メニューに透過・断面を足せませんでした")
     if layouts is not None:
         layouts.add_to_menu_bar()
         layouts.changed.connect(lambda _name: bar.redraw())

@@ -515,6 +515,9 @@ class MoveGizmo:
         self._layers = self.render_window.GetNumberOfLayers()
         self._set_metric = None
         self._emitting = False             # 自分でパネルの値を変えている最中
+        # ドラッグを離して値が決まったときに呼ぶもの (履歴の帯、題名の未保存の印)。
+        # ドラッグ途中の値 (live_update の間) は記録せず、ここで 1 回だけ記録する
+        self.commit_listeners: list = []
         self._listening = False
         try:
             self._attach()
@@ -1111,6 +1114,18 @@ class MoveGizmo:
         # 元の位置に戻っていれば、_end が積んだ 1 回を取り消して履歴を戻す
         self._end(apply_last=False, external=external)
 
+    @property
+    def live_update(self) -> bool:
+        """ドラッグ途中の値をパネルに流している最中か (記録する側はこの間を飛ばす)。"""
+        return self._emitting
+
+    def _notify_commit(self):
+        for listener in list(self.commit_listeners):
+            try:
+                listener()
+            except Exception:                          # noqa: BLE001
+                log.exception("move gizmo: commit listener failed")
+
     def _on_transform_changed(self):
         """パネルの値が変わった。ドラッグ中に自分以外 (元に戻す等) が変えたら印を付ける。"""
         if self.drag is not None and not self._emitting:
@@ -1126,6 +1141,11 @@ class MoveGizmo:
         if drag is None:
             return
         external = external or bool(drag.get("external"))
+        if not external and drag["pushed"] \
+                and not _same(self.panel.transform.values(), drag["start"]):
+            # 動かして離した: ドラッグ途中は記録していないので、決まった値をここで知らせる。
+            # 外から値が変わったとき (元に戻す等) は、そちらが自分で記録している
+            self._notify_commit()
         if not external and drag["pushed"] \
                 and _same(self.panel.transform.values(), drag["start"]):
             # 動かしてから元の位置に戻して離した: 積んだ 1 回を取り消し、やり直しの履歴も戻す

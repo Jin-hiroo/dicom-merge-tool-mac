@@ -471,9 +471,16 @@ def test_view_menu_reaches_bar_controls_when_bar_is_hidden(qapp):
     view = next(a.menu() for a in window.menuBar().actions() if a.text() == "表示")
     texts = [a.text() for a in view.actions()]
     assert "Moving の透過…" in texts and "断面…" in texts and "表示スタイル" in texts
+    assert "全体表示" in texts
     window.viewer3d.interactor.resize(150, 120)
     bar._sync()
     assert bar.rect is None
+    # 全体表示も届く (向きを変えずに全体を写す元コードのボタンを押す)
+    assert bar.fit_button is not None
+    fits = []
+    bar.fit_button.clicked.connect(lambda *_: fits.append(1))
+    bar.menu_actions["fit"].trigger()
+    assert fits == [1]
     bar.menu_actions["section"].trigger()
     assert bar.clip_popover.isVisible()
     bar.clip_popover.hide()

@@ -1191,7 +1191,7 @@ class ViewBar(QtCore.QObject):
         return self.interactor.mapToGlobal(QtCore.QPoint(rect.center().x(), rect.top()))
 
     def add_to_menu_bar(self):
-        """「表示」メニューからも透過・断面・表示スタイルを開けるようにする。
+        """「表示」メニューからも全体表示・透過・断面・表示スタイルを使えるようにする。
 
         3D ビューが小さくてバーを出せないときも、これらに届くように (特に、断面を
         入れたまま小さくすると、ほかに切る方法が無くなる)。
@@ -1204,7 +1204,7 @@ class ViewBar(QtCore.QObject):
         if menu.actions():
             menu.addSeparator()
         self.menu_actions = {}
-        for name, text in (("opacity", "Moving の透過…"), ("section", "断面…")):
+        for name, text in (("fit", "全体表示"), ("opacity", "Moving の透過…"), ("section", "断面…")):
             action = menu.addAction(text)
             action.triggered.connect(lambda _=False, n=name: self.activate(n))
             self.menu_actions[name] = action

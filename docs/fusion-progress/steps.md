@@ -36,3 +36,12 @@ Steps are "what am I doing", `mode_tabs` is "what does the 3D view show". Upstre
 
 - Auto-advance is not implemented (optional in the brief).
 - 2D slice canvases keep upstream's black background (medical convention; owned by upstream inline styles).
+
+## Codex review (fixed)
+
+- Undo / Redo stopped working when the Align page was hidden (its buttons own the shortcuts) while upstream's app-wide arrow nudges still moved the series. Window-level Undo / Redo shortcuts now press the Align buttons while that page is not shown (disabled while it is shown, to avoid an ambiguous shortcut).
+- Changing persisted settings (threshold, initial placement, blend, export options, ...) did not mark the document modified. Their change signals are now connected; `_apply_settings` and session restore are excluded.
+- The restored session's title came from the folder remembered at `_start_restore`, which a rejected second restore could overwrite. It now comes from the worker result (`data["folder"]`).
+- Preview toggle is disabled while a task runs (upstream would cancel save / merge / export).
+- In preview, the Merge / Export step needs a previewed, loaded series (`_export_target`), otherwise it is dimmed with a reason.
+- `tests/test_window_title.py` uses its own `HEAD3DV1_SETTINGS_SCOPE`.

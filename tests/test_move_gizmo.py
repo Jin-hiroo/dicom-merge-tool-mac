@@ -546,3 +546,68 @@ def test_gizmo_only_on_the_align_step(qapp):
     qapp.processEvents()
     assert gizmo.shown
     window.close()
+
+
+def test_measuring_hides_gizmo_and_clicks_place_points(qapp):
+    """計測中にハンドルの上をクリックすると、ドラッグではなく計測の点になる。"""
+    window = _window(qapp)
+    gizmo = window.move_gizmo
+    measure = window.measure
+    if measure is None:
+        pytest.skip("計測なし")
+    panel = window.align_panel
+    x, y = _arrow_mid(gizmo, "tx")
+    assert gizmo.hit(x, y) == "tx"
+    assert measure.tool3d.pick(int(x), int(y)) is not None      # ハンドルの下に Moving の面
+    before = panel.transform.values()
+
+    measure.action.setChecked(True)
+    assert gizmo.measuring() and not gizmo.shown              # 計測中はハンドルを隠す
+    assert all(not h.actor.GetVisibility() for h in gizmo.handles.values())
+    _send(window, "LeftButtonPressEvent", x, y)
+    assert gizmo.drag is None
+    _send(window, "MouseMoveEvent", x + 2, y)                  # クリックの揺れ (ドラッグ未満)
+    _send(window, "LeftButtonReleaseEvent", x + 2, y)
+    qapp.processEvents()
+    assert measure.tool3d.pending is not None                 # 1 点目が置けた
+    assert panel.transform.values() == before                 # Moving は動いていない
+    assert len(panel.undo_stack._undo) == 0
+
+    measure.action.setChecked(False)                          # 計測を終えると戻る
+    assert gizmo.shown and gizmo.hit(x, y) == "tx"
+    window.close()
+
+
+def test_entering_measure_cancels_drag_without_applying(qapp):
+    """ドラッグの途中で計測を始めたら、そのドラッグは取り消す (Moving も履歴も元のまま)。"""
+    window = _window(qapp)
+    measure = window.measure
+    if measure is None:
+        pytest.skip("計測なし")
+    panel = window.align_panel
+    panel.undo_stack.push(panel.transform.values())           # 前からある履歴
+    panel.transform.set_values(tx=3.0)
+    panel._refresh_values()
+    panel._emit()
+    redo = [dict(panel.transform.values(), tx=7.0)]
+    panel.undo_stack._redo[:] = redo                          # やり直しの履歴も残っている
+    undo = list(panel.undo_stack._undo)
+    before = panel.transform.values()
+
+    gizmo, start, direction = _start_tx_drag(window)
+    _send(window, "MouseMoveEvent", *(start + direction * 40))
+    gizmo._apply_pending()
+    assert panel.transform.values()["tx"] > before["tx"]      # 動いている途中
+    _send(window, "MouseMoveEvent", *(start + direction * 60))   # まだ入れていない動き
+
+    measure.action.setChecked(True)                           # M キー
+    qapp.processEvents()
+    assert gizmo.drag is None
+    assert panel.transform.values() == before                 # 動かし始めの位置に戻る
+    assert panel.rows["tx"].value.value() == pytest.approx(before["tx"])
+    assert panel.undo_stack._undo == undo and panel.undo_stack._redo == redo
+    # 離しても何も起きない
+    _send(window, "LeftButtonReleaseEvent", *(start + direction * 80))
+    qapp.processEvents()
+    assert panel.transform.values() == before
+    window.close()

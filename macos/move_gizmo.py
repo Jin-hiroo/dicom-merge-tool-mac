@@ -645,8 +645,19 @@ class MoveGizmo:
         row = self.panel.rows.get("tx")
         return row is None or row.isEnabled()
 
+    def measuring(self) -> bool:
+        """距離の計測 (measure.py) をしている最中か。"""
+        measure = getattr(self.window, "measure", None)
+        tool = getattr(measure, "tool3d", None)
+        return bool(getattr(tool, "active", False))
+
     def should_show(self) -> bool:
         if not self.enabled or getattr(self.window, "preview_mode", False):
+            return False
+        if self.measuring():
+            # 計測中はハンドルを隠す。ハンドルの下の面もクリックで測れるように、
+            # また押してもハンドルが動かないことが見て分かるように (薄くするだけだと
+            # つかめそうに見え、ハンドルに隠れた面の点が選べない)
             return False
         steps = getattr(self.window, "workflow_steps", None)
         if steps is not None and getattr(steps, "current", "align") != "align":
@@ -818,7 +829,12 @@ class MoveGizmo:
 
     # -- つかむ場所 -----------------------------------------------------------
     def _covered(self, x: int, y: int) -> bool:
-        """手前のレイヤーの部品 (ビューキューブなど) の上なら True。"""
+        """手前のレイヤーの部品 (ビューキューブなど) の上なら True。
+
+        部品は自分のレンダラーのビューポートに描かれるので、その中を部品の場所とみなす。
+        描いていないレンダラー (SetDraw(0)) と、見えるものを 1 つも持たないレンダラー
+        (置けずに隠した表示バーなど) は、前の置き場所のままでも部品とはみなさない。
+        """
         renderers = self.render_window.GetRenderers()
         renderers.InitTraversal()
         for _ in range(renderers.GetNumberOfItems()):
@@ -828,6 +844,7 @@ class MoveGizmo:
             if tuple(ren.GetViewport()) == (0.0, 0.0, 1.0, 1.0):
                 continue                   # 画面全体の重ね描き (計測の線など) は部品ではない
             if ren.GetLayer() > self.renderer.GetLayer() and ren.GetDraw() \
+                    and ren.VisibleActorCount() > 0 \
                     and ren.IsInViewport(int(x), int(y)):
                 return True
         return False
@@ -884,8 +901,8 @@ class MoveGizmo:
         if self.drag is not None:
             # 前のドラッグの「離した」が届いていなかった: それを終えてから、この押しを普通に扱う
             self._end(apply_last=False)
-        if not self.shown or self._style_busy() or not self.can_drag():
-            return
+        if not self.shown or self.measuring() or self._style_busy() or not self.can_drag():
+            return                         # 計測中の押下は計測 (measure.py) のもの
         x, y = self._event_position()
         key = self.hit(x, y)
         if key is None:
@@ -1063,6 +1080,28 @@ class MoveGizmo:
             self.panel._emit()             # -> on_transform_changed (3D・2D・重なり誤差)
         finally:
             self._emitting = False
+
+    def cancel_drag(self):
+        """いまのドラッグを取り消す: Moving を動かし始めの位置に戻し、「元に戻す」の
+        履歴も押す前のままにする (計測を始めたときなど)。ドラッグ中でなければ何もしない。"""
+        drag = self.drag
+        if drag is None:
+            return
+        self._apply_timer.stop()
+        self._pending = None               # まだ入れていない動きは捨てる
+        external = bool(drag.get("external")) \
+            or not _same(self.panel.transform.values(), drag["applied"])
+        if not external and drag["pushed"] and self.can_drag():
+            self.panel.transform.set_values(**drag["start"])
+            drag["applied"] = self.panel.transform.values()
+            self.panel._refresh_values()
+            self._emitting = True
+            try:
+                self.panel._emit()
+            finally:
+                self._emitting = False
+        # 元の位置に戻っていれば、_end が積んだ 1 回を取り消して履歴を戻す
+        self._end(apply_last=False, external=external)
 
     def _on_transform_changed(self):
         """パネルの値が変わった。ドラッグ中に自分以外 (元に戻す等) が変えたら印を付ける。"""

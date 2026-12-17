@@ -416,3 +416,105 @@ def test_preview_eye_follows_installed_surface(qapp, settings):
     window.viewer3d.remove_surface("preview")
     assert view.tree.eye_state(a)[0] == sb.EYE_NONE
     panel.close()
+
+
+# ---------------------------------------------------------------------------
+# 矢印キー: 一覧や入力欄では元コードの微調整 (アプリ全体のショートカット) に取られない
+# ---------------------------------------------------------------------------
+def _nudge_shortcuts(owner, fired):
+    """元コードの MainWindow._install_shortcuts と同じ形のショートカット。"""
+    from PyQt5 import QtGui
+    shortcuts = []
+    for key in (QtCore.Qt.Key_Up, QtCore.Qt.Key_Down, QtCore.Qt.Key_Left,
+                QtCore.Qt.Key_Right, QtCore.Qt.Key_PageUp, QtCore.Qt.Key_PageDown):
+        for mod in (QtCore.Qt.NoModifier, QtCore.Qt.ShiftModifier):
+            sc = QtWidgets.QShortcut(QtGui.QKeySequence(int(mod) | int(key)), owner)
+            sc.setContext(QtCore.Qt.ApplicationShortcut)
+            sc.activated.connect(lambda k=key: fired.append(k))
+            shortcuts.append(sc)
+    return shortcuts
+
+
+def _key_event(key, mods):
+    from PyQt5 import QtGui
+    return QtGui.QKeyEvent(QtCore.QEvent.ShortcutOverride, key, mods)
+
+
+def _focus(widget):
+    widget.setFocus(QtCore.Qt.OtherFocusReason)
+    QtWidgets.QApplication.processEvents()
+    if QtWidgets.QApplication.focusWidget() is not widget:
+        pytest.skip("ウィンドウにフォーカスを移せない環境")
+
+
+def test_arrow_keys_go_to_browser_tree_not_to_nudge(qapp):
+    """木で上下キーを押すと行が動き、Moving は動かない (結合後に見つかった問題)。"""
+    host = QtWidgets.QWidget()
+    layout = QtWidgets.QVBoxLayout(host)
+    tree = QtWidgets.QTreeWidget()
+    for name in ("a", "b", "c"):
+        tree.addTopLevelItem(QtWidgets.QTreeWidgetItem([name]))
+    spin = QtWidgets.QDoubleSpinBox()
+    button = QtWidgets.QPushButton("x")
+    for w in (tree, spin, button):
+        layout.addWidget(w)
+    fired = []
+    shortcuts = _nudge_shortcuts(host, fired)
+    guard = sb.NavKeyGuard(host)
+    host.show()
+    host.activateWindow()
+    if not QtTest.QTest.qWaitForWindowActive(host, 2000):
+        host.close()
+        pytest.skip("ウィンドウを前に出せない環境")
+
+    _focus(tree)
+    assert guard.watched is tree
+    tree.setCurrentItem(tree.topLevelItem(2))
+    QtTest.QTest.keyClick(tree, QtCore.Qt.Key_Up)
+    assert tree.currentItem() is tree.topLevelItem(1)       # 行が動く
+    QtTest.QTest.keyClick(tree, QtCore.Qt.Key_Down, QtCore.Qt.ShiftModifier)
+    assert fired == []                                      # 微調整は起きない
+
+    _focus(spin)                                            # 数値の欄は自分の値を増減する
+    QtTest.QTest.keyClick(spin, QtCore.Qt.Key_Up)
+    assert spin.value() == pytest.approx(1.0) and fired == []
+
+    _focus(button)                                          # ほかの所では今までどおり微調整
+    assert guard.watched is None
+    QtTest.QTest.keyClick(button, QtCore.Qt.Key_Up)
+    QtTest.QTest.keyClick(button, QtCore.Qt.Key_PageDown, QtCore.Qt.ShiftModifier)
+    assert fired == [QtCore.Qt.Key_Up, QtCore.Qt.Key_PageDown]
+    # 修飾キー付き (Ctrl+Up など) は一覧でも横取りしない
+    assert not sb.is_nav_key(_key_event(QtCore.Qt.Key_Up, QtCore.Qt.ControlModifier))
+    assert sb.is_nav_key(_key_event(QtCore.Qt.Key_Left, QtCore.Qt.KeypadModifier))
+    host.close()
+    del shortcuts
+
+
+def test_main_window_browser_tree_keeps_arrow_keys(qapp, monkeypatch):
+    """本物のメインウィンドウ: 木にフォーカスがあると、上下キーで Moving は動かない。"""
+    import mac_window
+    monkeypatch.setenv("HEAD3DV1_NO_RESTORE", "1")
+    window = mac_window.MacMainWindow()
+    try:
+        assert isinstance(window.nav_key_guard, sb.NavKeyGuard)
+        tree = window.series_view.tree
+        window._meshes = {ROLE_MOVING: {}}                  # 元コードが微調整を許す状態
+        before = window.align_panel.transform.values()
+        window.show()
+        window.activateWindow()
+        if not QtTest.QTest.qWaitForWindowActive(window, 3000):
+            pytest.skip("ウィンドウを前に出せない環境")
+        window.series_view.set_mode(series_view.MODE_LIST)
+        tree.show()
+        _focus(tree)
+        for key in (QtCore.Qt.Key_Up, QtCore.Qt.Key_Down, QtCore.Qt.Key_PageUp):
+            QtTest.QTest.keyClick(tree, key)
+        assert window.align_panel.transform.values() == before
+        # 3D ビューでは今までどおり矢印キーで動かせる
+        _focus(window.viewer3d.interactor)
+        QtTest.QTest.keyClick(window.viewer3d.interactor, QtCore.Qt.Key_Up)
+        assert window.align_panel.transform.values()["ty"] == before["ty"] + 1.0
+    finally:
+        window._meshes = {}
+        window.close()

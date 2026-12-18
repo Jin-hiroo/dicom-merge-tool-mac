@@ -19,7 +19,8 @@ macOS アプリ向けに差し替えてから ``app.main.main()`` を呼ぶ。
 3. メインウィンドウ
    ``app.main`` が作るウィンドウを ``mac_window.MacMainWindow`` (元の MainWindow の
    サブクラス) に替える。小さい画面でもはみ出さないようにし、アプリメニューに
-   「アップデートを確認…」を足す。
+   「アップデートを確認…」を足し、macOS 標準のスタイルが描く白い部品を
+   暗い配色に揃える (mac_style.py)。
 
 ``--self-test`` / ``--self-test-update`` はビルドしたバンドルの検証用 (build.sh / CI から呼ぶ)。
 """
@@ -181,6 +182,7 @@ def _gui_self_test():
 
     from app import config
     from app.ui.main_window import DARK_QSS
+    from mac_style import THEME_PROPERTY
     from mac_window import FlowLayout, MacMainWindow
 
     QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_ShareOpenGLContexts, True)
@@ -195,8 +197,14 @@ def _gui_self_test():
     for _ in range(20):
         qapp.processEvents()
 
-    bar = window.clip_check.parentWidget().parentWidget()
-    _check(isinstance(bar.layout(), FlowLayout), "3D ビューのツールバーが折り返し可能")
+    if getattr(window, "view_bar", None) is not None:
+        # 表示バーがあれば上のツールバーは隠れ、断面などの部品は小窓へ移っている
+        _check(window.view_bar.toolbar_row.isHidden()
+               and window.view_bar.clip_popover.isAncestorOf(window.clip_check),
+               "3D ビューの表示バーが付いている")
+    else:
+        bar = window.clip_check.parentWidget().parentWidget()
+        _check(isinstance(bar.layout(), FlowLayout), "3D ビューのツールバーが折り返し可能")
     min_width = window.minimumSizeHint().width()
     _check(min_width <= 1100, f"ウィンドウの最小幅 {min_width}px (13 インチの画面に収まる)")
     avail = (window.screen() or qapp.primaryScreen()).availableGeometry()
@@ -206,8 +214,14 @@ def _gui_self_test():
            and frame.height() <= avail.height(),
            f"ウィンドウが画面に収まる ({frame.width()}x{frame.height()} / "
            f"画面 {avail.width()}x{avail.height()})")
-    titles = [a.text() for m in window.menuBar().findChildren(QtWidgets.QMenu)
-              for a in m.actions()]
+    _check(str(qapp.property(THEME_PROPERTY)).lower() == "fusion"
+           and window.merge_panel.merge_btn.property("primary") is True,
+           "暗い配色の仕上げ (Fusion・強調ボタン) が効いている")
+    _check(getattr(window, "timeline", None) is not None, "ウィンドウの下に操作の履歴の帯がある")
+    # メニューバーの直下のメニューだけを見る (入れ子まで findChildren で探すと、
+    # 作り直したメニューの古い包みを拾って落ちることがある)
+    titles = [a.text() for top in window.menuBar().actions() if top.menu() is not None
+              for a in top.menu().actions()]
     _check("アップデートを確認…" in titles and "head3Dv1 について" in titles,
            "メニューに「head3Dv1 について」「アップデートを確認…」がある")
 

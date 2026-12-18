@@ -16,7 +16,9 @@ if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
 
 import launcher  # noqa: E402
 
-launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
+# 他のテストが先に済ませていれば (同じプロセスで 1 回しかできない) そのまま使う
+if "app.core.session" not in sys.modules:
+    launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
 os.environ["HEAD3DV1_NO_RESTORE"] = "1"
 os.environ["HEAD3DV1_SETTINGS_SCOPE"] = "test-mac-window"
 
@@ -98,4 +100,62 @@ def test_main_window_toolbar_wraps_and_still_works(qapp):
     assert not window.clip_slider.isEnabled()
     window.clip_check.setChecked(True)
     assert window.clip_slider.isEnabled()
+    window.close()
+
+
+def test_trim_labels_shortens_text_and_keeps_behaviour(qapp):
+    from app.ui.main_window import MainWindow
+    import mac_controls
+
+    window = MainWindow()
+    assert mac_controls.clarify_view_toolbar(window)
+    assert mac_controls.trim_labels(window) > 10
+    assert window.merge_panel.merge_btn.text() == "結合"
+    assert window.mode_tabs.tabText(0) == "位置合わせ"
+    assert window.viewer2d.tabs.tabText(0) == "Axial"
+    labels = {w.text() for w in window.align_panel.findChildren(QtWidgets.QLabel)}
+    assert {"移動", "回転", "X", "Roll"} <= labels
+
+    # 説明文は、元コードが出し直そうとしても隠れたまま
+    window.merge_panel.set_align_widgets_visible(False)
+    window.merge_panel.set_align_widgets_visible(True)
+    assert window.merge_panel.blend_hint.isHidden()
+    assert not window.merge_panel.merge_btn.isHidden()
+    assert window.viewer2d.hint.isHidden()
+
+    # 視点のボタンは文字を変えても元の向きで動く
+    front = next(b for b in window.findChildren(QtWidgets.QPushButton) if b.text() == "前")
+    calls = []
+    window.viewer3d.set_view = lambda name: calls.append(name)
+    front.click()
+    assert calls == ["前 (A)"]
+    window.close()
+
+
+def test_disabled_reason_uses_short_button_names():
+    reason = mac_window.MacMainWindow._why_disabled(None, None, False, need_moving=False)
+    assert "[Fixed]" in reason and "に設定]" not in reason
+
+
+def test_export_target_moves_to_tooltips(qapp):
+    from app.ui.main_window import MainWindow
+    import mac_controls
+
+    window = MainWindow()
+    mac_controls.trim_labels(window)
+    panel = window.merge_panel
+    hint = panel.export_hint
+    hint.setHidden(False)
+    assert hint.isHidden()                     # どの出し方でも隠れたまま
+
+    panel.set_export_enabled(True, "")
+    panel.set_export_target_label("CT A")
+    assert panel.export_btn.toolTip().startswith("書き出し対象: CT A\n")
+    panel.set_export_target_label("CT B")      # 付け直しても 1 行だけ
+    tip = panel.export_dicom_btn.toolTip()
+    assert tip.startswith("書き出し対象: CT B\n") and "CT A" not in tip
+    panel.set_export_enabled(True, "")         # 元コードがツールチップを書き直しても残る
+    assert panel.export_btn.toolTip().startswith("書き出し対象: CT B")
+    panel.set_export_target_label("")
+    assert "書き出し対象" not in panel.export_btn.toolTip()
     window.close()

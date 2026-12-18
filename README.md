@@ -36,7 +36,7 @@ _同じ CT を横から見た位置合わせの前後。ベージュが基準の
 > （アプリ版がネットワークに接続するのは、メニューから「アップデートを確認…」を選んだときに
 > GitHub へ最新版を問い合わせる場合だけです。患者データやファイルの情報は送りません。）
 
-このリポジトリは、[dicom-merge-tool](https://github.com/Jin-hiroo/dicom-merge-tool)（head3Dv1 — DICOM 結合支援ツール）を
+このリポジトリは、[dicom-merge-tool](https://github.com/Jin-hiroo/dicom-merge-tool)（head3Dv1: DICOM 結合支援ツール）を
 ダブルクリックで起動できる macOS アプリ **`head3Dv1.app`** にするためのものです。
 **元のリポジトリとコードには一切手を加えていません。** 元コードは `upstream/` に
 git サブモジュールとして（コミットを固定して）読み込み、そのままアプリに同梱します。
@@ -112,15 +112,15 @@ DICOM をデスクトップ・書類・USB / CD などから読むときに、ma
 
 重なりのある CT シリーズを 2 本以上用意して、次の順に操作します。
 
-1. **DICOM フォルダを追加…** でフォルダを選ぶ（中を走査して CT シリーズを見つけます）
-2. 1 本目を選んで **読み込む**（自動で Fixed になります）。2 本目も読み込んで **Moving に設定**
+1. シリーズ一覧の **＋ 追加** で DICOM フォルダを選ぶ（中を走査して CT シリーズを見つけます）
+2. 1 本目を選んで **読み込む**（自動で Fixed になります）。2 本目も読み込んで **Moving**
 3. 移動・回転のボタンで Moving を動かし、下の 2D 重ね合わせとフッターの **重なり誤差** を見ながら合わせる
-4. **結合を実行**。結果が一覧に増えて次の Fixed になるので、3 本目以降は 2〜4 を繰り返す
-5. **STL を書き出す…**（3D プリント用）または **DICOM を書き出す…**（ビューア用）
+4. **結合**。結果が一覧に増えて次の Fixed になるので、3 本目以降は 2〜4 を繰り返す
+5. **STL 書出し**（3D プリント用）または **DICOM 書出し**（ビューア用）
 
 HU 閾値・表示色・プレビューモード・セッションの保存など、詳しい操作は
 [元リポジトリの README](https://github.com/Jin-hiroo/dicom-merge-tool#使い方) を参照してください。
-アプリ版でも操作はまったく同じです。
+アプリ版でも操作は同じです（ボタンの名前は短くしてあります）。
 
 手元に DICOM が無いときは、`./build.sh` で作られる `.venv-build/` を使って合成データ（ずれを仕込んだ 2 シリーズ）を作れます。
 指定したフォルダは中身ごと作り直されるので、新しいフォルダを指定してください。
@@ -129,7 +129,7 @@ HU 閾値・表示色・プレビューモード・セッションの保存な�
 .venv-build/bin/python upstream/tests/make_phantom.py /tmp/head3dv1-phantom
 ```
 
-`/tmp/head3dv1-phantom` を **DICOM フォルダを追加…** で選ぶと、`PHANTOM A (lower)` と `PHANTOM B (upper)` が一覧に出ます。
+`/tmp/head3dv1-phantom` を **＋ 追加** で選ぶと、`PHANTOM A (lower)` と `PHANTOM B (upper)` が一覧に出ます。
 
 
 ## アップデート
@@ -296,12 +296,12 @@ GitHub Actions（`.github/workflows/build-macos.yml`）は push のたびに mac
 
 ## トラブルシューティング
 
-- **起動しない・すぐ落ちる** — `~/Library/Logs/head3Dv1/head3Dv1.log` と `crash.log` を確認してください。
+- **起動しない・すぐ落ちる**: `~/Library/Logs/head3Dv1/head3Dv1.log` と `crash.log` を確認してください。
   ターミナルから `/Applications/head3Dv1.app/Contents/MacOS/head3Dv1` を直接実行するとログがその場に出ます。
-- **アップデートに失敗した** — `~/Library/Logs/head3Dv1/update.log` に入れ替えの記録があります。
+- **アップデートに失敗した**: `~/Library/Logs/head3Dv1/update.log` に入れ替えの記録があります。
   入れ替えに失敗した場合は元の版に戻します。リリースページから DMG を入れ直しても構いません。
-- **前回の作業を捨てて起動したい** — `HEAD3DV1_NO_RESTORE=1 /Applications/head3Dv1.app/Contents/MacOS/head3Dv1`
-- **ディスクを空けたい** — アプリの「ファイル → 未使用の一時ファイルを削除」、または終了した状態で
+- **前回の作業を捨てて起動したい**: `HEAD3DV1_NO_RESTORE=1 /Applications/head3Dv1.app/Contents/MacOS/head3Dv1`
+- **ディスクを空けたい**: アプリの「ファイル → 未使用の一時ファイルを削除」、または終了した状態で
   `~/Library/Application Support/head3Dv1/scratch/` を削除（自動保存したセッションは復元できなくなります）。
 
 ## ライセンスについて

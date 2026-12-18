@@ -26,7 +26,13 @@
 - 各行の目のアイコンで 3D の表示を切り替える。元コードの表示切替は
   ツールバーのチェックボックス (show_fixed / show_moving) なので、目はその
   チェックの状態を描き、押すとそのチェックを切り替える (元コードのシグナルの
-  流れのまま)。役割の無い行は 3D に出ないので、目は薄く描いて押せない。
+  流れのまま)。プレビューでは、表示中の 1 件の目でプレビューの面を隠す / 出す
+  (元コードの viewer3d.set_visible を通す。別のシリーズを選ぶと元コードが
+  新しい面を出すので、目もまた開く)。役割の無い行は 3D に出ないので、目は薄く
+  描いて押せない。
+- 色見本を押すと表示色のメニューを出す (元コードの「表示色…」ボタンと同じ
+  候補・その他の色・既定に戻す)。選んだ色は元コードと同じく entry.color に入れ、
+  color_changed を出すので、3D の面の色もメッシュを作り直さずに変わる。
 - 2 行目にボクセルの大きさとメモリを薄い字で出し、詳しい値はツールチップに出す。
   そのため一覧の下の情報欄 (SeriesPanel.detail) は隠す。
 - 畳んだ結合結果は QSettings に覚えておく (行の目印 mac_uid で)。
@@ -235,13 +241,18 @@ def iter_nodes(nodes):
 # 描き方の部品
 # ---------------------------------------------------------------------------
 def row_geometry(rect: QtCore.QRect, depth: int) -> dict:
-    """行の中の矢印・目・色見本の位置。描くときもクリックを判定するときも使う。"""
+    """行の中の矢印・目・色見本の位置。描くときもクリックを判定するときも使う。
+
+    swatch_hit は色見本を押せる範囲 (結合結果の 2 枚目も含め、小さな四角より
+    少し広く取る。左は目の右端の次から、右は名前の手前まで)。
+    """
     left = rect.left() + 4 + min(depth, MAX_VISUAL_DEPTH) * INDENT
     top = rect.top()
     chevron = QtCore.QRect(left, top + 4, CHEVRON_W, 20)
     eye = QtCore.QRect(chevron.right() + 1, top + 4, EYE_W, 20)
     swatch = QtCore.QRect(eye.right() + 5, top + 9, SWATCH, SWATCH)
-    return {"chevron": chevron, "eye": eye, "swatch": swatch,
+    swatch_hit = QtCore.QRect(eye.right() + 1, top + 4, swatch.right() + 7 - eye.right(), 20)
+    return {"chevron": chevron, "eye": eye, "swatch": swatch, "swatch_hit": swatch_hit,
             "text_left": swatch.right() + 8}
 
 
@@ -407,6 +418,10 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
         draw_eye(p, geo["eye"], state, eye_color, hover=eye_hover)
 
         loaded = getattr(entry, "volume", None) is not None
+        if self.tree.hover_part == ("swatch", node.row):
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(HOVER_BG.lighter(130))
+            p.drawRoundedRect(QtCore.QRectF(geo["swatch_hit"]).adjusted(1, 1, -1, -1), 4, 4)
         color = QtGui.QColor.fromRgbF(*self.tree.color(entry))
         draw_swatch(p, geo["swatch"], color, loaded, bool(getattr(entry, "merged", False)))
 
@@ -449,6 +464,40 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
         p.setFont(small)
         p.drawText(QtCore.QRect(right - note_w, rect.top(), note_w, rect.height()),
                    QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter, note)
+
+
+COLOR_CUSTOM = "custom"
+COLOR_RESET = "reset"
+
+
+def color_menu(parent, entry) -> QtWidgets.QMenu:
+    """表示色のメニュー (元コードの SeriesPanel._choose_color と同じ並び)。"""
+    from app import config
+    from app.ui.series_panel import color_icon
+    menu = QtWidgets.QMenu(parent)
+    for name, rgb in config.SERIES_COLOR_PRESETS:
+        act = menu.addAction(color_icon(rgb, 14), name)
+        act.setData(tuple(rgb))
+    menu.addSeparator()
+    menu.addAction("その他の色…").setData(COLOR_CUSTOM)
+    reset = menu.addAction("既定に戻す")
+    reset.setData(COLOR_RESET)
+    reset.setEnabled(getattr(entry, "color", None) is not None)
+    return menu
+
+
+def apply_color(panel, row: int, color) -> bool:
+    """row の表示色を color (None は既定) にする。元コードの _apply_color と同じ流れ
+    (refresh のあと color_changed を出す。3D の面は元コードがメッシュを作り直さずに塗る)。"""
+    entry = panel.entry(row)
+    if entry is None or entry.color == color:
+        return False
+    entry.color = color
+    panel.refresh()
+    signal = getattr(panel, "color_changed", None)
+    if signal is not None:
+        signal.emit(row)
+    return True
 
 
 def _rounded(p, rect, radius, fill):
@@ -653,7 +702,7 @@ class BrowserTree(QtWidgets.QTreeWidget):
 
     # -- マウス ---------------------------------------------------------------------
     def part_at(self, pos: QtCore.QPoint):
-        """pos (viewport 座標) が指す部分: ("chevron" | "eye" | "row", item) か None。"""
+        """pos (viewport 座標) が指す部分: ("chevron" | "eye" | "swatch" | "row", item) か None。"""
         item = self.itemAt(pos)
         if item is None:
             return None
@@ -665,6 +714,8 @@ class BrowserTree(QtWidgets.QTreeWidget):
             return "chevron", item
         if node.row is not None and geo["eye"].adjusted(0, -4, 0, 4).contains(pos):
             return "eye", item
+        if node.row is not None and geo["swatch_hit"].adjusted(0, -4, 0, 4).contains(pos):
+            return "swatch", item
         return "row", item
 
     def _click_part(self, pos) -> bool:
@@ -682,7 +733,47 @@ class BrowserTree(QtWidgets.QTreeWidget):
                 toggle()
                 self.viewport().update()
             return True                   # 押せない目でも選択は変えない
+        if part == "swatch":
+            node = item.data(0, NODE_ROLE)
+            rect = row_geometry(self.visualItemRect(item), node.depth)["swatch_hit"]
+            self.choose_color(node.row, self.viewport().mapToGlobal(rect.bottomLeft()))
+            return True                   # 色を選んでも選択は変えない
         return False
+
+    # -- 表示色 ---------------------------------------------------------------------
+    def choose_color(self, row: int, global_pos: QtCore.QPoint) -> bool:
+        """row の表示色をメニューで選ぶ。色が変わったら True。"""
+        entry = self.panel.entry(row)
+        if entry is None:
+            return False
+        current = tuple(self.color(entry))
+        menu = color_menu(self, entry)
+        chosen = self._exec_menu(menu, global_pos)
+        data = chosen.data() if chosen is not None else None
+        menu.deleteLater()
+        if data is None:
+            return False
+        if data == COLOR_RESET:
+            color = None
+        elif data == COLOR_CUSTOM:
+            picked = self._pick_custom_color(QtGui.QColor.fromRgbF(*current))
+            if picked is None or not picked.isValid():
+                return False
+            color = (picked.redF(), picked.greenF(), picked.blueF())
+        else:
+            color = tuple(float(c) for c in data)
+        # 元コードの refresh で木が作り直され、選んでいる行まで戻ってしまうので、
+        # 押した行が見えている位置のままにする
+        scroll = self.verticalScrollBar().value()
+        changed = apply_color(self.panel, row, color)
+        self.verticalScrollBar().setValue(scroll)
+        return changed
+
+    def _exec_menu(self, menu, global_pos):          # テストで差し替える
+        return menu.exec_(global_pos)
+
+    def _pick_custom_color(self, initial):           # テストで差し替える
+        return QtWidgets.QColorDialog.getColor(initial, self, "表示色を選択")
 
     def mousePressEvent(self, event):                          # noqa: N802
         if event.button() == QtCore.Qt.LeftButton and self._click_part(event.pos()):
@@ -698,14 +789,17 @@ class BrowserTree(QtWidgets.QTreeWidget):
                 self._click_part(event.pos())
                 event.accept()
                 return
+            if hit is not None and hit[0] == "swatch":      # 読み込みにはしない
+                event.accept()
+                return
         super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event):                           # noqa: N802
         hit = self.part_at(event.pos())
         part = None
-        if hit is not None and hit[0] == "eye":
+        if hit is not None and hit[0] in ("eye", "swatch"):
             node = hit[1].data(0, NODE_ROLE)
-            part = ("eye", node.row)
+            part = (hit[0], node.row)
         if part != self.hover_part:
             self.hover_part = part
             self.viewport().update()
@@ -742,6 +836,8 @@ class BrowserTree(QtWidgets.QTreeWidget):
             return ""
         if part == "eye":
             return self.eye_state(entry)[2]
+        if part == "swatch":
+            return "表示色を変える"
         if part == "chevron":
             return "結合に使ったシリーズを表示 / 畳む"
         detail = entry.detail() if hasattr(entry, "detail") else ""
@@ -770,6 +866,7 @@ def track_preview_surface(window, on_change=None):
     viewer = getattr(window, "viewer3d", None)
     set_surface = getattr(viewer, "set_surface", None)
     remove_surface = getattr(viewer, "remove_surface", None)
+    set_visible = getattr(viewer, "set_visible", None)
     if not callable(set_surface) or not callable(remove_surface):
         return False
     window._mac_preview_shown = None
@@ -778,6 +875,11 @@ def track_preview_surface(window, on_change=None):
         result = set_surface(role, *args, **kwargs)
         if role == PREVIEW_KEY:
             window._mac_preview_shown = getattr(window, "_preview_entry", None)
+            has = getattr(viewer, "has", None)
+            if callable(has) and not has(PREVIEW_KEY):    # 空の面は置かれない
+                window._mac_preview_shown = None
+            if callable(set_visible):
+                window._mac_preview_visible = True       # 新しい面は見えている
             if on_change is not None:
                 on_change()
         return result
@@ -793,12 +895,59 @@ def track_preview_surface(window, on_change=None):
     # clear() は self.remove_surface を引くので、インスタンスに置けばそれも通る
     viewer.set_surface = wrapped_set
     viewer.remove_surface = wrapped_remove
+
+    if callable(set_visible):
+        # プレビューの面が見えているか (元コードはモードの切替と面を作り終えたときに
+        # 出し入れする。目で隠したときもここを通す)
+        window._mac_preview_visible = True
+
+        def wrapped_visible(role, visible, *args, **kwargs):
+            result = set_visible(role, visible, *args, **kwargs)
+            if role == PREVIEW_KEY:
+                window._mac_preview_visible = bool(visible)
+                if on_change is not None:
+                    on_change()
+            return result
+
+        viewer.set_visible = wrapped_visible
+    return True
+
+
+def follow_preview_color(window, panel) -> bool:
+    """表示色が変わったら、プレビューの面を実際に置かれているシリーズの色で塗り直す。
+
+    元コードの on_series_color_changed は _preview_entry の色で塗るが、面を作るのを
+    中断すると _preview_entry は前の面とは別のシリーズを指す (track_preview_surface)。
+    そのままだと、表示中でない行の色を変えると表示中の面の色が変わり、表示中の行の
+    色を変えても面は変わらない。元コードの処理のあとに、置かれた面の色に戻す。
+    """
+    from app.ui.series_panel import PREVIEW_KEY, color_for_key
+
+    viewer = getattr(window, "viewer3d", None)
+    set_color = getattr(viewer, "set_color", None)
+    has = getattr(viewer, "has", None)
+    signal = getattr(panel, "color_changed", None)
+    if not callable(set_color) or not callable(has) or signal is None:
+        return False
+
+    def on_color(*_):
+        shown = getattr(window, "_mac_preview_shown", None)
+        if shown is not None and shown is not getattr(window, "_preview_entry", None) \
+                and has(PREVIEW_KEY):
+            set_color(PREVIEW_KEY, color_for_key(shown, PREVIEW_KEY))
+
+    # 元コード (MainWindow.__init__) がつないだ後なので、元コードの処理の後に呼ばれる
+    signal.connect(on_color)
     return True
 
 
 def make_visibility(window):
     """目のアイコンの状態を元コードの表示切替 (show_fixed / show_moving) から作る。"""
-    from app.ui.series_panel import ROLE_FIXED, ROLE_MOVING
+    from app.ui.series_panel import PREVIEW_KEY, ROLE_FIXED, ROLE_MOVING
+
+    def toggle_preview():
+        viewer = getattr(window, "viewer3d", None)
+        viewer.set_visible(PREVIEW_KEY, not getattr(window, "_mac_preview_visible", True))
 
     def visibility(entry):
         if getattr(window, "preview_mode", False):
@@ -806,7 +955,11 @@ def make_visibility(window):
             if not hasattr(window, "_mac_preview_shown"):     # 面を追えないときは元コードの値
                 shown = getattr(window, "_preview_entry", None)
             if shown is not None and entry is shown:
-                return EYE_ON, None, "プレビューで表示中"
+                visible = getattr(window, "_mac_preview_visible", None)
+                if visible is None:                           # 出し入れを追えない
+                    return EYE_ON, None, "プレビューで表示中"
+                return (EYE_ON if visible else EYE_OFF), toggle_preview, \
+                    "プレビューを 3D に表示する / 隠す"
             return EYE_NONE, None, "プレビューでは選んだ 1 件だけを表示する"
         box = {ROLE_FIXED: getattr(window, "show_fixed", None),
                ROLE_MOVING: getattr(window, "show_moving", None)}.get(entry.role)
@@ -907,7 +1060,8 @@ def install_series_browser(window, view) -> bool:
         log.warning("シリーズ一覧が想定と異なるため、ブラウザの木をつなぎません")
         return False
     if all(isinstance(b, QtWidgets.QAbstractButton) for b in boxes):
-        track_preview_surface(window, lambda: tree.viewport().update())
+        if track_preview_surface(window, lambda: tree.viewport().update()):
+            follow_preview_color(window, panel)
         tree.visibility = make_visibility(window)
         for box in boxes:
             box.toggled.connect(lambda *_: tree.viewport().update())

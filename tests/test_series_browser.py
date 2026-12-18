@@ -19,7 +19,7 @@ import launcher  # noqa: E402
 if "app.core.session" not in sys.modules:
     launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
 
-from PyQt5 import QtCore, QtTest, QtWidgets  # noqa: E402
+from PyQt5 import QtCore, QtGui, QtTest, QtWidgets  # noqa: E402
 
 from app.core import session  # noqa: E402
 from app.core.volume import Volume  # noqa: E402
@@ -389,32 +389,185 @@ def test_deep_merge_chain_keeps_every_row():
     assert deep == sb.row_geometry(QtCore.QRect(0, 0, 280, 28), sb.MAX_VISUAL_DEPTH)
 
 
-def test_preview_eye_follows_installed_surface(qapp, settings):
-    a, b = (SeriesEntry(t, volume=_vol()) for t in ("a", "b"))
-    panel, view = _panel(settings, [a, b])
+class _FakeViewer:
+    """元コードの Viewer3D のうち、ここで使うところだけ。空の面 (None) は置かれない。"""
+
+    def __init__(self):
+        self.visible = {}
+        self.colors = {}
+
+    def set_surface(self, role, polydata, color=None, *args, **kwargs):
+        self.remove_surface(role)
+        if polydata is not None:
+            self.visible[role] = True
+            self.colors[role] = color
+
+    def remove_surface(self, role):
+        self.visible.pop(role, None)
+        self.colors.pop(role, None)
+
+    def has(self, role):
+        return role in self.visible
+
+    def set_visible(self, role, visible):
+        if role in self.visible:
+            self.visible[role] = bool(visible)
+
+    def set_color(self, role, color):
+        if role in self.colors:
+            self.colors[role] = tuple(color)
+
+
+def _preview_window(settings, entries):
+    panel, view = _panel(settings, entries)
     window = _FakeWindow(panel)
-
-    class Viewer:
-        def __init__(self):
-            self.roles = set()
-
-        def set_surface(self, role, *args, **kwargs):
-            self.roles.add(role)
-
-        def remove_surface(self, role):
-            self.roles.discard(role)
-
-    window.viewer3d = Viewer()
+    window.viewer3d = _FakeViewer()
     assert sb.install_series_browser(window, view)
     window.preview_mode = True
+    return panel, view, window
+
+
+def test_preview_eye_follows_installed_surface(qapp, settings):
+    a, b = (SeriesEntry(t, volume=_vol()) for t in ("a", "b"))
+    panel, view, window = _preview_window(settings, [a, b])
     window._preview_entry = a
-    window.viewer3d.set_surface("preview", None)
+    window.viewer3d.set_surface("preview", "mesh")
     assert view.tree.eye_state(a)[0] == sb.EYE_ON
     window._preview_entry = b                              # B を作り始めて中断した (面は A のまま)
     assert view.tree.eye_state(a)[0] == sb.EYE_ON
     assert view.tree.eye_state(b)[0] == sb.EYE_NONE
     window.viewer3d.remove_surface("preview")
     assert view.tree.eye_state(a)[0] == sb.EYE_NONE
+
+    # 空の面 (閾値で何も残らない) は置かれないので、目は開かない
+    window.viewer3d.set_surface("preview", None)
+    assert view.tree.eye_state(b)[0] == sb.EYE_NONE and view.tree.eye_state(b)[1] is None
+    panel.close()
+
+
+def test_preview_eye_hides_and_shows_the_preview_surface(qapp, settings):
+    a, b = (SeriesEntry(t, volume=_vol()) for t in ("a", "b"))
+    panel, view, window = _preview_window(settings, [a, b])
+    tree = view.tree
+    window._preview_entry = a
+    window.viewer3d.set_surface("preview", "mesh")
+    window.viewer3d.set_visible("preview", True)            # 元コードは作り終えたら出す
+    panel.list.setCurrentRow(1)
+    assert tree.eye_state(a)[0] == sb.EYE_ON and tree.eye_state(a)[1] is not None
+
+    eye = sb.row_geometry(tree.visualItemRect(tree.item_for_row(0)), 0)["eye"].center()
+    QtTest.QTest.mouseClick(tree.viewport(), QtCore.Qt.LeftButton, pos=eye)
+    assert window.viewer3d.visible["preview"] is False
+    assert tree.eye_state(a)[0] == sb.EYE_OFF
+    assert panel.list.currentRow() == 1                    # 目を押しても選択は変えない
+    QtTest.QTest.mouseClick(tree.viewport(), QtCore.Qt.LeftButton, pos=eye)
+    assert window.viewer3d.visible["preview"] is True and tree.eye_state(a)[0] == sb.EYE_ON
+
+    # 隠したあと別のシリーズの面ができたら、元コードがまた出すので目も開く
+    tree.eye_state(a)[1]()
+    window._preview_entry = b
+    window.viewer3d.set_surface("preview", "mesh")
+    assert window.viewer3d.visible["preview"] is True
+    assert tree.eye_state(b)[0] == sb.EYE_ON
+    assert tree.eye_state(a)[0] == sb.EYE_NONE
+    panel.close()
+
+
+def test_preview_color_follows_the_surface_actually_shown(qapp, settings):
+    from app.ui.series_panel import color_for_key
+    a, b = (SeriesEntry(t, volume=_vol()) for t in ("a", "b"))
+    panel, view, window = _preview_window(settings, [a, b])
+    viewer = window.viewer3d
+
+    def upstream_on_color(row):                            # 元コードと同じ (_preview_entry で塗る)
+        entry = panel.entry(row)
+        if entry is window._preview_entry and viewer.has("preview"):
+            viewer.set_color("preview", color_for_key(entry, "preview"))
+
+    window._preview_entry = a
+    viewer.set_surface("preview", "mesh", (0.5, 0.5, 0.5))
+    window._preview_entry = b                              # B を作り始めて中断した (面は A のまま)
+    # 元コードの処理は install より前につながっている (MainWindow.__init__)
+    panel.color_changed.disconnect()
+    panel.color_changed.connect(upstream_on_color)
+    sb.follow_preview_color(window, panel)
+
+    assert sb.apply_color(panel, 1, (0.0, 0.0, 1.0))       # 表示中でない B の色
+    assert viewer.colors["preview"] == color_for_key(a, "preview")
+    assert sb.apply_color(panel, 0, (1.0, 0.0, 0.0))       # 表示中の A の色
+    assert viewer.colors["preview"] == (1.0, 0.0, 0.0)
+    panel.close()
+
+
+def test_color_change_keeps_scroll_position(qapp, settings):
+    entries = [SeriesEntry(f"CT {i}", volume=_vol()) for i in range(30)]
+    panel, view = _panel(settings, entries)
+    tree = view.tree
+    panel.list.setCurrentRow(0)
+    bar = tree.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    qapp.processEvents()
+    assert bar.value() > 0
+    before = bar.value()
+    row = tree.visible_rows()[-1]
+    tree._exec_menu = lambda menu, _pos: next(a for a in menu.actions() if a.text() == "赤")
+    assert tree.choose_color(row, QtCore.QPoint())
+    assert bar.value() == before                           # 選んでいる行まで戻らない
+    assert panel.list.currentRow() == 0
+    panel.close()
+
+
+def test_swatch_click_changes_display_color(qapp, settings):
+    from app import config
+    a, b = (SeriesEntry(t, volume=_vol()) for t in ("a", "b"))
+    a.role = ROLE_FIXED
+    panel, view = _panel(settings, [a, b])
+    tree = view.tree
+    changed = []
+    panel.color_changed.connect(changed.append)
+    panel.list.setCurrentRow(1)
+
+    picks = []
+
+    def pick(label):
+        def exec_menu(menu, _pos):
+            acts = {act.text(): act for act in menu.actions() if not act.isSeparator()}
+            picks.append(acts)
+            return acts.get(label)
+        return exec_menu
+
+    swatch = sb.row_geometry(tree.visualItemRect(tree.item_for_row(0)), 0)["swatch"].center()
+    assert tree.part_at(swatch)[0] == "swatch"
+    assert tree.tooltip_at(swatch) == "表示色を変える"
+    name, rgb = config.SERIES_COLOR_PRESETS[3]
+    tree._exec_menu = pick(name)
+    QtTest.QTest.mouseClick(tree.viewport(), QtCore.Qt.LeftButton, pos=swatch)
+    assert a.color == tuple(rgb) and changed == [0]
+    assert panel.list.currentRow() == 1                    # 色を選んでも選択は変えない
+    assert not picks[-1]["既定に戻す"].isEnabled()        # まだ既定の色だった
+
+    # その他の色
+    tree._exec_menu = pick("その他の色…")
+    tree._pick_custom_color = lambda _initial: QtGui.QColor(0, 255, 0)
+    swatch = sb.row_geometry(tree.visualItemRect(tree.item_for_row(0)), 0)["swatch"].center()
+    QtTest.QTest.mouseClick(tree.viewport(), QtCore.Qt.LeftButton, pos=swatch)
+    assert a.color == (0.0, 1.0, 0.0) and changed == [0, 0]
+
+    # 取り消し (メニューの外を押した、色の窓を閉じた) では何も変えない
+    tree._exec_menu = lambda _menu, _pos: None
+    assert not tree.choose_color(0, QtCore.QPoint())
+    tree._exec_menu = pick("その他の色…")
+    tree._pick_custom_color = lambda _initial: QtGui.QColor()
+    assert not tree.choose_color(0, QtCore.QPoint())
+    assert a.color == (0.0, 1.0, 0.0) and changed == [0, 0]
+
+    # 既定に戻す
+    tree._exec_menu = pick("既定に戻す")
+    assert tree.choose_color(0, QtCore.QPoint())
+    assert a.color is None and changed == [0, 0, 0]
+    tree._exec_menu = pick("既定に戻す")
+    tree.choose_color(0, QtCore.QPoint())
+    assert not picks[-1]["既定に戻す"].isEnabled()        # 既定のままなら押せない
     panel.close()
 
 

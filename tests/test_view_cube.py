@@ -61,10 +61,7 @@ def test_up_for_keeps_body_axis_up_and_reads_top_face():
 def _window():
     import mac_window
     window = mac_window.MacMainWindow()
-    # macOS では表示してから初期化する (表示しないと描画先が 100x30 のままで、点を拾えない)
-    window.show()
-    QtWidgets.QApplication.processEvents()
-    window.viewer3d.initialize()
+    # macOS では描画先の大きさが Qt の部品の大きさになる (部品を広げないと 100x30 のまま)
     window.viewer3d.interactor.resize(640, 480)
     window.viewer3d.interactor.GetRenderWindow().SetSize(640, 480)
     return window

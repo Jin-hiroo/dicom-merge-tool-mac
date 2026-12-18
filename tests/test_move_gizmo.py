@@ -162,7 +162,10 @@ def _window(qapp):
     from app import config
     from app.core.metrics import SurfaceMetric
     window = mac_window.MacMainWindow()
-    # macOS では描画先の大きさが Qt の部品の大きさになる (部品を広げないと 100x30 のまま)
+    # macOS では表示してから初期化する (表示しないと描画先が 100x30 のままで、点を拾えない)
+    window.show()
+    QtWidgets.QApplication.processEvents()
+    window.viewer3d.initialize()
     window.viewer3d.interactor.resize(640, 480)
     window.viewer3d.interactor.GetRenderWindow().SetSize(640, 480)
     fixed, moving = _sphere((0, 0, 0), 50), _sphere((0, 0, 30), 45)

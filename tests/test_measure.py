@@ -139,10 +139,14 @@ def _sphere(radius=50.0, center=(0, 0, 0)):
     return src.GetOutput()
 
 
-def _window(qapp):
+def _window(qapp, show=True):
     import mac_window
     window = mac_window.MacMainWindow()
-    # macOS では描画先の大きさが Qt の部品の大きさになる (部品を広げないと 100x30 のまま)
+    if show:
+        # macOS では表示してから初期化する (表示しないと描画先が 100x30 のままで、点を拾えない)
+        window.show()
+        QtWidgets.QApplication.processEvents()
+        window.viewer3d.initialize()
     window.viewer3d.interactor.resize(640, 480)
     window.viewer3d.interactor.GetRenderWindow().SetSize(640, 480)
     window.viewer3d.set_surface("fixed", _sphere())
@@ -652,7 +656,8 @@ def test_named_view_edits_mark_the_document_modified(qapp, scope):
 def _quad_window(qapp, spacing=(1.0, 2.0, 3.0)):
     """4 分割にして、間隔が軸ごとに違うボリュームを出したウィンドウ。"""
     from app.core.volume import Volume
-    window = _window(qapp)
+    # 4 分割のテストは断面を sip.delete で消すので、表示しないまま (表示中に消すと落ちる)
+    window = _window(qapp, show=False)
     layouts = window.view_bar.layouts
     vol = Volume(np.full((40, 40, 40), 1000, np.int16), spacing, (0.0, 0.0, 0.0), np.eye(3))
     window.viewer2d.set_volumes(vol, None, 300)

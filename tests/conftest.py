@@ -22,10 +22,14 @@ def _delete_closed_windows():
     # テストでウィンドウを表示する。残ったままだと、後のテストで部品を消したときに落ちる)。
     # close() は使わない: 元コードの closeEvent が環境設定を書き、一時ファイルを掃除するが、
     # この時点ではテストの設定の切り替え (scope や monkeypatch) がもう戻っている。
-    # 3D ビューの描画先だけを畳んで (closeEvent と同じ順番の最初の部分)、隠してから消す
+    # 処理中のスレッドと 3D ビューの描画先だけを畳んで (closeEvent の最初の 2 つ)、隠してから消す
     closed = [w for w in app.topLevelWidgets() if isinstance(w, QtWidgets.QMainWindow)]
     for window in closed:
         if window.isVisible():
+            # 処理中のスレッドを先に畳む (動いたまま部品ごと消すとプロセスが落ちる)
+            shutdown = getattr(getattr(window, "runner", None), "shutdown", None)
+            if shutdown is not None:
+                shutdown()
             close_viewer = getattr(getattr(window, "viewer3d", None), "close_viewer", None)
             if close_viewer is not None:
                 close_viewer()

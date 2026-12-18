@@ -1207,8 +1207,11 @@ def install_toggle_action(window, gizmo: MoveGizmo) -> QtWidgets.QAction:
     action.setToolTip("3D ビューで Moving をつかんで動かすハンドルを表示する (G)")
     action.toggled.connect(gizmo.set_enabled)
     window.addAction(action)
-    for menu in window.menuBar().findChildren(QtWidgets.QMenu):
-        if menu.title().replace("&", "") == "表示":
+    # メニューバーの直下だけを見る (findChildren で入れ子のメニューまで探すと、作り直して
+    # 消えたメニューの古い Python 側の包みを拾い、macOS で落ちることがある)
+    for item in window.menuBar().actions():
+        menu = item.menu()
+        if menu is not None and item.text().replace("&", "") == "表示":
             menu.addAction(action)
             break
     return action

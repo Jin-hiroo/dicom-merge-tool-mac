@@ -162,6 +162,11 @@ def _window(qapp):
     from app import config
     from app.core.metrics import SurfaceMetric
     window = mac_window.MacMainWindow()
+    # macOS では表示してから初期化する (表示しないと描画先が 100x30 のままで、点を拾えない)
+    window.show()
+    QtWidgets.QApplication.processEvents()
+    window.viewer3d.initialize()
+    window.viewer3d.interactor.resize(640, 480)
     window.viewer3d.interactor.GetRenderWindow().SetSize(640, 480)
     fixed, moving = _sphere((0, 0, 0), 50), _sphere((0, 0, 30), 45)
     # 本物の一覧の行と同じく名前を持たせる (手順タブや履歴の帯が表示名を読む)

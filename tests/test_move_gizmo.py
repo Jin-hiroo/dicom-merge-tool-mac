@@ -504,6 +504,16 @@ def test_release_after_controls_disabled_applies_nothing(qapp):
     window.close()
 
 
+def test_toggle_is_in_the_single_view_menu(qapp):
+    """G の切り替えが「表示」メニューに入る (後から入る機能も同じ「表示」を使う)。"""
+    window = _window(qapp)
+    views = [a.menu() for a in window.menuBar().actions()
+             if a.menu() is not None and a.text().replace("&", "") == "表示"]
+    assert len(views) == 1
+    assert window.move_gizmo.action in views[0].actions()
+    window.close()
+
+
 def test_close_detaches(qapp):
     window = _window(qapp)
     gizmo = window.move_gizmo

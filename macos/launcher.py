@@ -218,8 +218,10 @@ def _gui_self_test():
            and window.merge_panel.merge_btn.property("primary") is True,
            "暗い配色の仕上げ (Fusion・強調ボタン) が効いている")
     _check(getattr(window, "timeline", None) is not None, "ウィンドウの下に操作の履歴の帯がある")
-    titles = [a.text() for m in window.menuBar().findChildren(QtWidgets.QMenu)
-              for a in m.actions()]
+    # メニューバーの直下のメニューだけを見る (入れ子まで findChildren で探すと、
+    # 作り直したメニューの古い包みを拾って落ちることがある)
+    titles = [a.text() for top in window.menuBar().actions() if top.menu() is not None
+              for a in top.menu().actions()]
     _check("アップデートを確認…" in titles and "head3Dv1 について" in titles,
            "メニューに「head3Dv1 について」「アップデートを確認…」がある")
 

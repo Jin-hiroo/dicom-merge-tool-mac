@@ -1208,12 +1208,15 @@ def install_toggle_action(window, gizmo: MoveGizmo) -> QtWidgets.QAction:
     action.toggled.connect(gizmo.set_enabled)
     window.addAction(action)
     # メニューバーの直下だけを見る (findChildren で入れ子のメニューまで探すと、作り直して
-    # 消えたメニューの古い Python 側の包みを拾い、macOS で落ちることがある)
-    for item in window.menuBar().actions():
-        menu = item.menu()
-        if menu is not None and item.text().replace("&", "") == "表示":
-            menu.addAction(action)
-            break
+    # 消えたメニューの古い Python 側の包みを拾い、macOS で落ちることがある)。
+    # 移動ハンドルは計測やビューのバーより先に入るので、「表示」が無ければここで作る
+    # (後から入る機能は、あるものを使う)
+    bar = window.menuBar()
+    menu = next((item.menu() for item in bar.actions()
+                 if item.menu() is not None and item.text().replace("&", "") == "表示"), None)
+    if menu is None:
+        menu = bar.addMenu("表示")
+    menu.addAction(action)
     return action
 
 

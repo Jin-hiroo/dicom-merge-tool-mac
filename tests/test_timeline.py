@@ -26,7 +26,7 @@ os.environ["HEAD3DV1_SETTINGS_SCOPE"] = "test-timeline"
 from PyQt5 import QtCore, QtWidgets  # noqa: E402
 
 import timeline as tl  # noqa: E402
-from timeline import History  # noqa: E402
+from timeline import History, event_label  # noqa: E402
 
 SCOPE = "test-timeline"
 
@@ -270,6 +270,24 @@ def test_bar_sits_above_the_progress_row(window):
     between = layout.itemAt(i_bar + 1).widget()
     assert isinstance(between, QtWidgets.QFrame) and between is not window.progress
     assert bar.height() <= tl.BAR_HEIGHT
+
+
+def test_press_on_a_marker_whose_event_changes_activates_nothing(qapp):
+    from PyQt5.QtTest import QTest
+    h, bar = History(), tl.TimelineBar()
+    for i in range(tl.MAX_EVENTS):
+        h.add_load(f"CT {i}")
+    bar.set_events(h.events, h.current)
+    clicked = []
+    bar.marker_clicked.connect(clicked.append)
+    pressed = bar.buttons()[-2]                                   # CT 298
+    QTest.mousePress(pressed, QtCore.Qt.LeftButton)
+    h.add_load("CT 300")                      # 履歴が一杯なので、印の中身がひとつずつずれる
+    bar.set_events(h.events, h.current)
+    QTest.mouseRelease(pressed, QtCore.Qt.LeftButton)            # 押した部品が離すのを受ける
+    QTest.mouseRelease(bar.buttons()[-2], QtCore.Qt.LeftButton)  # 同じ所の印も選ばない
+    assert clicked == [] and bar.buttons()[-2].text() == event_label(h.events[-2])
+    bar.deleteLater()
 
 
 def test_records_and_restores_alignment(window, qapp):

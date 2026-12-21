@@ -265,9 +265,11 @@ def in_process(root: Path, repeat: int, names):
                 results["render_20_frames"] = best(frames, repeat)
                 axes = w.center_axes
                 if axes is not None:
-                    def place():
+                    marker_cam = axes.renderer.GetActiveCamera()
+
+                    def place():               # 軸の印のカメラを回して、字を置き直す
                         for _ in range(20):
-                            cam.Azimuth(7)
+                            marker_cam.Azimuth(7)
                             axes._place_labels()
                     results["axes_place_20"] = best(place, repeat)
             if want("cube") and w.view_cube is not None:

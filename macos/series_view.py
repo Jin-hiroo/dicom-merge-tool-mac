@@ -170,6 +170,7 @@ def tint(shade_mask, color) -> QtGui.QImage:
 
 class _Relay(QtCore.QObject):
     done = QtCore.pyqtSignal(object, object, object)    # 頼んだ cache の番号, key, (shade, mask) | None
+    stopped = QtCore.pyqtSignal()
 
 
 # Qt のスレッドプールは持ち主と一緒に消すとき、GIL を握ったまま仕事を待って固まる。
@@ -196,6 +197,7 @@ def _shutdown():
     pool, _POOL = _POOL, None
     if pool is not None:
         pool.shutdown(wait=False, cancel_futures=True)
+        _RELAY.stopped.emit()
 
 
 def _cancel(jobs):
@@ -221,11 +223,12 @@ class ThumbnailCache(QtCore.QObject):
         self._token = next(_TOKENS)
         self._jobs: set = set()                         # 作りかけ (wait 用)
         _RELAY.done.connect(self._on_relay)             # 消えると Qt が切る
+        _RELAY.stopped.connect(self._drop_cancelled)
         # 消えたら待っている分は作らない (destroyed はごみ集めの最中に呼ばれると落ちる)
         weakref.finalize(self, _cancel, self._jobs)
         self._shades: OrderedDict = OrderedDict()       # key -> (volume, result)
         self._images: OrderedDict = OrderedDict()       # (key, color) -> QImage
-        self._pending: dict = {}                        # key -> volume (計算中)
+        self._pending: dict = {}                        # key -> (volume, job) (計算中)
 
     def image(self, volume, threshold, color) -> QtGui.QImage | None:
         """出来ていれば画像を返す。まだなら作り始めて None を返す。"""
@@ -233,8 +236,8 @@ class ThumbnailCache(QtCore.QObject):
         hit = self._shades.get(key)
         if hit is None or hit[0] is not volume:          # id の使い回しに備える
             if key not in self._pending:
-                self._pending[key] = volume
                 job = _executor().submit(_make_shade, self._token, key, volume, threshold)
+                self._pending[key] = (volume, job)
                 self._jobs.add(job)
                 job.add_done_callback(self._jobs.discard)
             return None
@@ -260,19 +263,24 @@ class ThumbnailCache(QtCore.QObject):
         """
         keep = {id(v) for v in volumes if v is not None}
         for store in (self._shades, self._pending):
-            for key in [k for k, val in store.items()
-                        if id(val[0] if store is self._shades else val) not in keep]:
+            for key in [k for k, (volume, _) in store.items() if id(volume) not in keep]:
                 del store[key]
         self._drop(lambda key: key[0] in keep)
+
+    def _drop_cancelled(self):
+        # 取り消した分は完了の通知が来ない。次にまた頼めるようにする
+        for key in [k for k, (_, job) in self._pending.items() if job.cancelled()]:
+            del self._pending[key]
 
     def _on_relay(self, token, key, result):
         if token == self._token:
             self._on_done(key, result)
 
     def _on_done(self, key, result):
-        volume = self._pending.pop(key, None)
-        if volume is None:                  # 計算中に一覧から消えた
+        pending = self._pending.pop(key, None)
+        if pending is None:                 # 計算中に一覧から消えた
             return
+        volume, _ = pending
         self._drop(lambda k: k != key)      # id の使い回しで残った前の色付き画像
         self._shades[key] = (volume, result)
         self._shades.move_to_end(key)
@@ -341,7 +349,8 @@ def _rounded(painter, rect, radius, fill=None, pen=None):
 
 def font_key(font: QtGui.QFont) -> tuple:
     """字の並びを変えるものを全部含む鍵 (QFont.key() には字間や幅などが入らない)。"""
-    return (font.key(), font.letterSpacingType(), font.letterSpacing(), font.wordSpacing(),
+    return (font.key(), tuple(font.families()), font.family(),
+            font.letterSpacingType(), font.letterSpacing(), font.wordSpacing(),
             font.stretch(), font.capitalization(), font.kerning(), font.hintingPreference(),
             font.styleStrategy())
 

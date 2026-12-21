@@ -124,16 +124,80 @@ def test_hide_collapsed_frame_follows_checkbox(qapp):
     assert not mac_style.hide_collapsed_frame(SimpleNamespace())
 
 
-def test_icon_key_is_the_same_every_launch_and_old_folders_go(qapp, tmp_path):
+def test_icon_key_is_the_same_every_launch(qapp, tmp_path):
     code = "import mac_style; print(mac_style.icon_key())"
     keys = {subprocess.run([sys.executable, "-c", code], cwd=Path(mac_style.__file__).parent,
                            env=dict(os.environ, PYTHONHASHSEED=seed), capture_output=True,
                            text=True, check=True).stdout for seed in ("1", "2")}
     assert keys == {mac_style.icon_key() + "\n"}
-    stale = tmp_path / "0123456789ab"                  # 前の版が鍵ごとに作ったフォルダ
-    stale.mkdir()
     icons = mac_style.write_icons(tmp_path)
     png = Path(next(iter(icons.values())))
     written = png.stat().st_mtime_ns
     assert mac_style.write_icons(tmp_path) == icons and png.stat().st_mtime_ns == written
-    assert not [p for p in tmp_path.iterdir() if p.is_dir()]
+
+
+def test_icon_cleanup_only_removes_generated_files(qapp, tmp_path):
+    notes = tmp_path / ".icons-notes"
+    notes.write_text("keep")
+    stale = tmp_path / ".icons-0123456789ab"
+    stale.touch()
+    unmarked = tmp_path / "0123456789ab"
+    unmarked.mkdir()
+    empty = tmp_path / "0123456789ae"
+    empty.mkdir()
+    old, mixed = tmp_path / "0123456789ac", tmp_path / "0123456789ad"
+    for folder in (old, mixed):
+        folder.mkdir()
+        (folder / ".done").touch()
+        (folder / "check@2x.png").touch()
+    for folder in (unmarked, mixed):
+        (folder / "unrelated.txt").write_text("keep")
+    assert mac_style.write_icons(tmp_path)
+    assert notes.read_text() == "keep" and empty.is_dir()
+    assert not stale.exists() and not old.exists()
+    for folder in (unmarked, mixed):
+        assert list(folder.iterdir()) == [folder / "unrelated.txt"]
+        assert (folder / "unrelated.txt").read_text() == "keep"
+
+
+@pytest.mark.parametrize("during_cleanup", [True, False])
+def test_interleaved_icon_rebuilds(qapp, tmp_path, monkeypatch, during_cleanup):
+    stale = tmp_path / ".icons-0123456789ab"
+    stale.touch()
+    unlink, replace = Path.unlink, os.replace
+    published = []
+
+    def rebuild():
+        # 片方を止めて別のプロセスで最後まで描く
+        code = ("import mac_style, sys; "
+                "assert mac_style.write_icons(sys.argv[1]) is not None")
+        subprocess.run([sys.executable, "-c", code, str(tmp_path)],
+                       cwd=Path(mac_style.__file__).parent, check=True, timeout=30)
+
+    def remove(path, *args, **kwargs):
+        if during_cleanup and path == stale:
+            rebuild()
+        return unlink(path, *args, **kwargs)
+
+    def publish(src, dst):
+        if not during_cleanup and not published:
+            rebuild()
+            published.append(Path(dst).name)
+            raise PermissionError("別の起動が置き換え中")     # Windows の一時的な拒否
+        assert Path(src).parent == tmp_path and Path(src) != Path(dst)
+        published.append(Path(dst).name)
+        replace(src, dst)
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    monkeypatch.setattr(os, "replace", publish)
+    assert mac_style.write_icons(tmp_path) is not None
+    assert not stale.exists()
+    stamp = f".icons-{mac_style.icon_key()}"
+    pngs = {f"{name}{suffix}.png" for name in mac_style.ICONS for suffix in ("", "@2x")}
+    assert {p.name for p in tmp_path.iterdir()} == pngs | {stamp}
+    assert all(not QtGui.QImage(str(tmp_path / name)).isNull() for name in pngs)
+    if during_cleanup:
+        assert not published                           # 先に揃ったので描き直さない
+    else:
+        assert published and published[0] == published[1]
+        assert published[-1] == stamp and set(published[:-1]) == pngs

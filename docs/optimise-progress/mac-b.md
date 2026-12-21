@@ -71,9 +71,9 @@ their tests. Status: finished (see "Open" for what is left).
    wrote a new folder. The key now serialises the drawing code without addresses (bytecode,
    names, constants, sets sorted) and is the same across processes and hash seeds. The icons
    go back to a fixed folder (`theme/`, as in base) with a `.icons-<key>` stamp; one
-   directory listing checks the stamp and all 24 PNGs (a missing PNG is redrawn). When it
-   redraws, old stamps and the 12-hex folders from the previous build are removed.
-   Test: test_icon_key_is_the_same_every_launch_and_old_folders_go.
+   directory listing checks the stamp and all 12 PNGs (a missing PNG is redrawn). When it
+   redraws, old stamps and legacy icons are cleaned up (see review round 2).
+   Tests: test_icon_key_is_the_same_every_launch, test_icon_cleanup_only_removes_generated_files.
 5. Font in cache keys: `QFont.key()` leaves out letter and word spacing, stretch,
    capitalization, kerning, hinting and style strategy. `series_view.font_key()` adds them
    and is used by the wrap cache, the row layout and pixmap caches and the card cache.
@@ -104,6 +104,35 @@ The speed-ups hold (fixed vs base: -96% style, -51% shade, -64% refresh, -74% pa
 -66% resize, -78% card paint, -58% card resize); the fixed tree is within run-to-run noise
 of the previous head. The cached icon check costs about 0.15 ms more than the old single
 `.done` stat (0.49 vs 0.35 ms, once per launch), the price of noticing missing PNGs.
+
+## Review round 2
+
+- Icon cleanup matches only old `.icons-<12 hex digits>` stamps. In legacy folders marked
+  with `.done` it removes only the generated PNG names and marker, then uses `rmdir`.
+- Rebuilds recheck after cleanup and use a unique temporary file and `os.replace` for
+  each PNG and finally the stamp. Two interleavings with a second process are tested.
+  A further 100 simultaneous two-process rebuilds passed after adding bounded retries
+  for temporary Windows access errors.
+- Font keys include both family APIs. After `aboutToQuit`, each cache clears cancelled
+  jobs on its Qt thread so the same cache can retry.
+- All five regression cases failed on 3eb9452 and passed after the fixes. Native Windows
+  Qt suite ran with 268 passes and the same two updater failures. After the Windows
+  retry change the eight GUI files passed again (114 tests).
+
+`bench/bench_mac_b.py --repeat 10 style_apply browser thumbnail thumbs`, best ms across
+six interleaved rounds, reversing order after three. The largest increase against
+3eb9452 was 0.1 ms, within the variation between runs.
+
+| Path | Base 83226b0 | 3eb9452 | Round 2 |
+|---|---|---|---|
+| style_apply | 11.1 | 0.4 | 0.5 |
+| browser_refresh | 16.8 | 8.4 | 8.5 |
+| browser_paint | 4.5 | 1.5 | 1.4 |
+| browser_resize | 16.4 | 8.4 | 8.2 |
+| thumbs_paint | 2.2 | 0.8 | 0.8 |
+| thumbs_resize | 9.4 | 5.8 | 4.9 |
+| thumbnail_shade | 21.1 | 13.5 | 12.9 |
+| thumbnail_tint | 1.2 | 1.3 | 1.2 |
 
 ## Numbers (ms, lower is better; base -> new)
 

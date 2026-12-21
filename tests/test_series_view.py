@@ -321,13 +321,16 @@ def test_queued_thumbnails_are_dropped_with_their_cache_and_on_quit(qapp):
         cache = series_view.ThumbnailCache()
         cache.image(vol, 300, (1, 0, 0))
         jobs = list(cache._jobs)
-        series_view._shutdown()                                 # aboutToQuit で呼ばれる
+        QtCore.QTimer.singleShot(0, qapp.quit)
+        qapp.exec_()                                            # aboutToQuit
         assert jobs[0].cancelled()
     finally:
         gate.set()
     assert blocker.result() is True
-    cache = series_view.ThumbnailCache()                        # 次はまた作れる
+    assert not cache._pending                                   # 同じ一覧でまた作れる
     assert cache.image(vol, 300, (1, 0, 0)) is None and cache.wait()
+    qapp.processEvents()
+    assert not cache.image(vol, 300, (1, 0, 0)).isNull()
 
 
 def test_wrap_cache_tells_letter_spacing_apart(qapp):
@@ -340,3 +343,15 @@ def test_wrap_cache_tells_letter_spacing_apart(qapp):
     spaced = series_view.wrap_text(text, wide, width)
     series_view._WRAPPED.clear()
     assert spaced == series_view.wrap_text(text, wide, width) and len(spaced) > len(plain)
+
+
+def test_wrap_cache_tells_font_families_apart(qapp):
+    arial, courier = QtGui.QFont(), QtGui.QFont()
+    for font, family in ((arial, "Arial"), (courier, "Courier New")):
+        font.setFamilies([family])
+        font.setPixelSize(16)
+    text = "i" * 30
+    series_view.wrap_text(text, arial, 125)
+    cached = series_view.wrap_text(text, courier, 125)
+    assert cached == list(series_view._wrap(text, courier, 125, series_view.MAX_LINES))
+    assert series_view.font_key(arial) != series_view.font_key(courier)

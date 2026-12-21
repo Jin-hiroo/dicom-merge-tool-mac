@@ -18,7 +18,7 @@ from collections import OrderedDict
 import numpy as np
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-from mac_style import make_icon
+from mac_style import BASE, make_icon
 
 log = logging.getLogger("head3Dv1")
 
@@ -44,6 +44,7 @@ TEXT = QtGui.QColor("#d6dbe5")
 TEXT_MUTED = QtGui.QColor("#8b93a3")
 TEXT_FAINT = QtGui.QColor("#6b7383")
 CARD_BG = QtGui.QColor("#1e222a")
+LIST_BG = QtGui.QColor(BASE)         # 一覧の地 (mac_style の QListWidget)
 THUMB_BG = QtGui.QColor("#0e0f12")
 HOVER_BG = QtGui.QColor("#242832")
 SELECTION = QtGui.QColor("#2f5d8a")
@@ -391,6 +392,7 @@ class SeriesDelegate(QtWidgets.QStyledItemDelegate):
     def __init__(self, view: "SeriesView"):
         super().__init__(view.list)
         self.view = view
+        self._pixmaps: dict = {}    # 見た目 -> カードの絵
 
     def sizeHint(self, option, index):                     # noqa: N802
         if self.view.mode == MODE_THUMBS:
@@ -400,22 +402,42 @@ class SeriesDelegate(QtWidgets.QStyledItemDelegate):
         return QtCore.QSize(self.view.list.viewport().width() or 200, ROW_HEIGHT)
 
     def paint(self, painter, option, index):
-        entry = self.view.panel.entry(index.row())
-        if entry is None or self.view.mode != MODE_THUMBS:
+        view = self.view
+        entry = view.panel.entry(index.row())
+        if entry is None or view.mode != MODE_THUMBS:
             return super().paint(painter, option, index)
-        painter.save()
-        painter.setRenderHint(QtGui.QPainter.Antialiasing)
-        self._paint_card(painter, option.rect, entry,
-                         bool(option.state & QtWidgets.QStyle.State_Selected),
-                         bool(option.state & QtWidgets.QStyle.State_MouseOver))
-        painter.restore()
+        # カードの絵を覚えておき、見た目が同じならそのまま貼る
+        rect = option.rect
+        img = view.thumbnail(entry) if entry.volume is not None else None
+        dpr = painter.device().devicePixelRatioF()
+        flags = (bool(option.state & QtWidgets.QStyle.State_Selected),
+                 bool(option.state & QtWidgets.QStyle.State_MouseOver))
+        key = (str(entry.title), entry.volume is not None, img is None or img.cacheKey(),
+               entry.role if entry.role in BADGES else "", bool(entry.merged),
+               view.is_previewed(entry), tuple(view.color(entry)), flags,
+               view.list.font().key(), rect.width(), rect.height(), dpr)
+        pixmap = self._pixmaps.get(key)
+        if pixmap is None:
+            if len(self._pixmaps) > 120:
+                self._pixmaps.clear()
+            pixmap = QtGui.QPixmap(QtCore.QSize(round(rect.width() * dpr),
+                                                round(rect.height() * dpr)))
+            pixmap.setDevicePixelRatio(dpr)
+            pixmap.fill(LIST_BG)
+            p = QtGui.QPainter(pixmap)
+            p.setRenderHint(QtGui.QPainter.Antialiasing)
+            self._paint_card(p, QtCore.QRect(0, 0, rect.width(), rect.height()), entry, img,
+                             *flags)
+            p.end()
+            self._pixmaps[key] = pixmap
+        painter.drawPixmap(rect.topLeft(), pixmap)
 
     @staticmethod
     def card_name_width(card_width: int) -> int:
         # カードの余白 3 + 色見本の左 7 + 色見本 10 + 間 6、右は余白 3 + 6
         return card_width - 35
 
-    def _paint_card(self, p, rect, entry, selected, hover):
+    def _paint_card(self, p, rect, entry, img, selected, hover):
         r = rect.adjusted(3, 3, -3, -3)
         _rounded(p, r, 7, fill=SELECTION if selected else (HOVER_BG if hover else CARD_BG),
                  pen=QtGui.QPen(SELECTION_BORDER if selected else BORDER, 2 if selected else 1))
@@ -424,7 +446,6 @@ class SeriesDelegate(QtWidgets.QStyledItemDelegate):
         base = QtGui.QFont(self.view.list.font())
         small = _small_font(base)
         loaded = entry.volume is not None
-        img = self.view.thumbnail(entry) if loaded else None
         if not loaded:
             _centered_text(p, thumb, small, TEXT_MUTED, "未読込")
         elif img is None:

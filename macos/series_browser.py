@@ -43,6 +43,7 @@ MAX_VISUAL_DEPTH = 6    # 字下げはここまで (狭い一覧で名前や目�
 MAX_REMEMBERED = 500    # 畳んだ状態を覚える数の上限
 
 TEXT_GHOST = QtGui.QColor("#555c6a")
+BACKGROUND = QtGui.QColor("#15181d")     # TREE_QSS の地
 GUIDE = QtGui.QColor("#2c313b")
 
 EYE_ON, EYE_OFF, EYE_NONE = "on", "off", "none"
@@ -281,6 +282,7 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
         super().__init__(tree)
         self.tree = tree
         self._layouts: dict = {}    # 値 -> 配置 (行の高さを測るたびに折り返すと重い)
+        self._pixmaps: dict = {}    # 見た目 -> 行の絵
 
     def sizeHint(self, option, index):                     # noqa: N802
         width = self.tree.viewport().width() or 220
@@ -306,7 +308,7 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
             if len(self._layouts) > 2048:
                 self._layouts.clear()
             lay = self._layouts[key] = self._measure(*key[:5], key[6], key[7])
-        return dict(lay, geo=geo)
+        return dict(lay, geo=geo, key=key)
 
     def _measure(self, title, status, loaded, role, previewed, left, rect_right) -> dict:
         base = QtGui.QFont(self.tree.font())
@@ -334,19 +336,52 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
         node = index.data(NODE_ROLE)
         if node is None:
             return super().paint(painter, option, index)
-        painter.save()
-        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        # 行ごとの絵を覚えておき、見た目が同じならそのまま貼る (描くたびに全部描くと重い)
         rect = option.rect
-        self._paint_guides(painter, rect, node)
-        if node.row is None:
-            self._paint_ghost(painter, rect, node)
+        local = QtCore.QRect(0, 0, rect.width(), rect.height())
+        dpr = painter.device().devicePixelRatioF()
+        tree = self.tree
+        entry = None if node.row is None else tree.panel.entry(node.row)
+        if entry is not None:
+            item = tree.itemFromIndex(index)
+            state, toggle, _tip = tree.eye_state(entry)
+            lay = self.layout(entry, node, local)
+            flags = (bool(option.state & QtWidgets.QStyle.State_Selected),
+                     bool(option.state & QtWidgets.QStyle.State_MouseOver),
+                     bool(item is not None and item.childCount()),
+                     bool(item is not None and item.isExpanded()), state,
+                     toggle is not None and tree.hover_part == ("eye", node.row),
+                     tree.hover_part == ("swatch", node.row), tuple(tree.color(entry)),
+                     bool(getattr(entry, "merged", False)))
+            key = (lay["key"], flags)
         else:
-            entry = self.tree.panel.entry(node.row)
-            if entry is not None:
-                self._paint_entry(painter, rect, node, entry, self.tree.itemFromIndex(index),
-                                  bool(option.state & QtWidgets.QStyle.State_Selected),
-                                  bool(option.state & QtWidgets.QStyle.State_MouseOver))
-        painter.restore()
+            key = (node.row, node.title, node.ghost, tree.font().key())
+        key += (node.depth, local.width(), local.height(), dpr)
+        pixmap = self._pixmaps.get(key)
+        if pixmap is None:
+            if len(self._pixmaps) > 160:
+                self._pixmaps.clear()
+            pixmap = QtGui.QPixmap(QtCore.QSize(round(local.width() * dpr),
+                                                round(local.height() * dpr)))
+            pixmap.setDevicePixelRatio(dpr)
+            pixmap.fill(BACKGROUND)
+            p = QtGui.QPainter(pixmap)
+            p.setRenderHint(QtGui.QPainter.Antialiasing)
+            self._paint_guides(p, local, node)
+            if node.row is None:
+                self._paint_ghost(p, local, node)
+            elif entry is not None:
+                self._paint_entry(p, local, node, entry, lay, *flags)
+            p.end()
+            self._pixmaps[key] = pixmap
+        painter.drawPixmap(rect.topLeft(), pixmap)
+        if node.depth > 0:          # 縦線が上の行へ半ピクセルはみ出す分 (元の描き方と同じ色)
+            painter.save()
+            painter.setRenderHint(QtGui.QPainter.Antialiasing)
+            painter.translate(rect.topLeft())
+            painter.setClipRect(QtCore.QRect(0, -1, local.width(), 1), QtCore.Qt.IntersectClip)
+            self._paint_guides(painter, local, node)
+            painter.restore()
 
     def _paint_guides(self, p, rect, node):
         """親子をつなぐ細い縦線 (字下げの段ごと)。"""
@@ -357,27 +392,22 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
             x = rect.left() + 4 + d * INDENT + CHEVRON_W // 2
             p.drawLine(x, rect.top(), x, rect.bottom())
 
-    def _paint_entry(self, p, rect, node, entry, item, selected, hover):
-        lay = self.layout(entry, node, rect)
+    def _paint_entry(self, p, rect, node, entry, lay, selected, hover, has_children, expanded,
+                     state, eye_hover, swatch_hover, color, merged):
         geo = lay["geo"]
         if selected or hover:
             _rounded(p, QtCore.QRect(geo["chevron"].left() - 2, rect.top() + 1,
                                      rect.right() - geo["chevron"].left(), rect.height() - 2),
                      5, SELECTION if selected else HOVER_BG)
-        if item is not None and item.childCount():
-            draw_chevron(p, geo["chevron"], item.isExpanded(), WHITE if selected else TEXT_MUTED)
-
-        state, toggle, _tip = self.tree.eye_state(entry)
+        if has_children:
+            draw_chevron(p, geo["chevron"], expanded, WHITE if selected else TEXT_MUTED)
         eye_color = (WHITE if selected and state == EYE_ON
                      else TEXT if state == EYE_ON else TEXT_FAINT)
-        draw_eye(p, geo["eye"], state, eye_color,
-                 hover=toggle is not None and self.tree.hover_part == ("eye", node.row))
-
+        draw_eye(p, geo["eye"], state, eye_color, hover=eye_hover)
         loaded = getattr(entry, "volume", None) is not None
-        if self.tree.hover_part == ("swatch", node.row):
+        if swatch_hover:
             _hover_box(p, geo["swatch_hit"])
-        draw_swatch(p, geo["swatch"], QtGui.QColor.fromRgbF(*self.tree.color(entry)), loaded,
-                    bool(getattr(entry, "merged", False)))
+        draw_swatch(p, geo["swatch"], QtGui.QColor.fromRgbF(*color), loaded, merged)
         for text, x in lay["badges"]:
             _badge(p, text, x, rect.top() + 6, lay["small"])
 

@@ -1,6 +1,8 @@
 """series_view.py / mac_controls.py: シリーズ一覧の表示切替・サムネイル・ボタンの出し方。"""
+import threading
+
 import numpy as np
-from PyQt5 import QtCore, QtGui, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets, sip
 
 from app.core.volume import Volume
 from app.ui.series_panel import ROLE_FIXED, ROLE_MOVING, SeriesEntry, SeriesPanel
@@ -300,6 +302,32 @@ def test_long_names_make_rows_and_cards_taller(qapp, settings):
     assert view.card_size().height() > card_h
     assert panel.list.gridSize() == view.card_size()
     panel.close()
+
+
+def test_queued_thumbnails_are_dropped_with_their_cache_and_on_quit(qapp):
+    started, gate = threading.Event(), threading.Event()
+    blocker = series_view._executor().submit(lambda: started.set() or gate.wait(10))
+    assert started.wait(30)                                     # 先の仕事で詰まらせる
+    try:
+        vol = _volume([(5, 35, 5, 35, 5, 35)])
+        owner = QtCore.QObject()
+        cache = series_view.ThumbnailCache(owner)
+        for threshold in (300, 301, 302):
+            cache.image(vol, threshold, (1, 0, 0))
+        jobs = list(cache._jobs)
+        del cache
+        sip.delete(owner)                                       # 一覧が消えた
+        assert len(jobs) == 3 and all(job.cancelled() for job in jobs)
+        cache = series_view.ThumbnailCache()
+        cache.image(vol, 300, (1, 0, 0))
+        jobs = list(cache._jobs)
+        series_view._shutdown()                                 # aboutToQuit で呼ばれる
+        assert jobs[0].cancelled()
+    finally:
+        gate.set()
+    assert blocker.result() is True
+    cache = series_view.ThumbnailCache()                        # 次はまた作れる
+    assert cache.image(vol, 300, (1, 0, 0)) is None and cache.wait()
 
 
 def test_wrap_cache_tells_letter_spacing_apart(qapp):

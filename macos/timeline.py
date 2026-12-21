@@ -475,6 +475,21 @@ def _tool(icon, tip, nav=False) -> QtWidgets.QToolButton:
     return b
 
 
+class _Marker(QtWidgets.QToolButton):
+    """印。held は押してから離すまで (外へ動かして沈みが戻っても) 立っている。"""
+    held = False
+    item = None                                      # いま表している履歴の項目
+
+    def mousePressEvent(self, e):                                # noqa: N802
+        self.held = self.held or e.button() == QtCore.Qt.LeftButton
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):                              # noqa: N802
+        if e.button() == QtCore.Qt.LeftButton:
+            self.held = False
+        super().mouseReleaseEvent(e)
+
+
 class TimelineBar(QtWidgets.QFrame):
     """印の並びを描く帯。中身 (History) と押したときの処理は持ち主が決める。"""
 
@@ -575,8 +590,8 @@ class TimelineBar(QtWidgets.QFrame):
             self._icons[key] = kind_icon(kind, TEXT_DISABLED if stale else None)
         return self._icons[key]
 
-    def _marker(self, n: int) -> QtWidgets.QToolButton:
-        b = QtWidgets.QToolButton()
+    def _marker(self, n: int) -> _Marker:
+        b = _Marker()
         b.setProperty("timelineMarker", True)
         b.setCheckable(True)
         b.setAutoRaise(True)
@@ -599,6 +614,7 @@ class TimelineBar(QtWidgets.QFrame):
         """印を並べ直す。stale は「今は戻せない」印の番号。
 
         印の部品は作り直さずに使い回し、変わった所だけ書き換える (履歴が長くても速い)。
+        ただし押している印の中身が替わったら、その印だけ作り直して押しを取り消す。
         """
         stale = stale or set()
         n = len(events)
@@ -618,6 +634,15 @@ class TimelineBar(QtWidgets.QFrame):
             self._buttons.append(self._marker(i))
             self.markers.insertWidget(at, self._buttons[-1], 0, QtCore.Qt.AlignVCenter)
         for i, (b, event) in enumerate(zip(self._buttons, events)):
+            if b.held and b.item is not event:
+                # 押している間に中身が替わった: 離したときに別の項目を選ばないよう、押しを捨てる
+                b.clicked.disconnect()
+                fresh = self._marker(i)
+                self.markers.insertWidget(self.markers.indexOf(b), fresh, 0,
+                                          QtCore.Qt.AlignVCenter)
+                self._drop(b)
+                self._buttons[i] = b = fresh
+            b.item = event
             kind, old = event["kind"], i in stale
             tip = event_tooltip(event) + (STALE_NOTE if old and kind == KIND_ALIGN else "")
             look = (kind, old, event_label(event))

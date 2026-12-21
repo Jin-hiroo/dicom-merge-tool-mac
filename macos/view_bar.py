@@ -994,13 +994,19 @@ class ViewBar(QtCore.QObject):
         right, bottom = (x + w + SHADOW) * fx, (y + h + SHADOW) * fy
         self.renderer.SetViewport(max(0.0, left / size[0]), max(0.0, 1 - bottom / size[1]),
                                   min(1.0, right / size[0]), min(1.0, 1 - top / size[1]))
-        states = self.states()
-        signature = (tuple(tuple(s.items()) for s in states.values()),
+        # states() を作るより安い元の値で、絵が変わったかを見る
+        w, actors = self.window, self._actors()
+        signature = (w.show_fixed.isEnabled(), w.show_fixed.isChecked(),
+                     w.show_moving.isEnabled(), w.show_moving.isChecked(),
+                     w.moving_opacity.isEnabled(), w.clip_check.isEnabled(),
+                     w.clip_check.isChecked(), self.style, getattr(self.layouts, "layout", None),
+                     *(a.GetProperty().GetColor() if a is not None else None
+                       for a in (actors.get("fixed"), actors.get("moving"))),
                      self.hover, self.pressed, ratio, self.items)
         if signature != self._signature:
             self._signature = signature
             self.texture.SetInputData(image_to_vtk(
-                paint_bar(states, ratio, self.hover, self.pressed, self.items)))
+                paint_bar(self.states(), ratio, self.hover, self.pressed, self.items)))
             self.texture.Modified()
         self.actor.VisibilityOn()
 

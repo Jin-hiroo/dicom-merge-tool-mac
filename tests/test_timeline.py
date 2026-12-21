@@ -284,9 +284,40 @@ def test_press_on_a_marker_whose_event_changes_activates_nothing(qapp):
     QTest.mousePress(pressed, QtCore.Qt.LeftButton)
     h.add_load("CT 300")                      # 履歴が一杯なので、印の中身がひとつずつずれる
     bar.set_events(h.events, h.current)
+    assert not pressed.held
     QTest.mouseRelease(pressed, QtCore.Qt.LeftButton)            # 押した部品が離すのを受ける
     QTest.mouseRelease(bar.buttons()[-2], QtCore.Qt.LeftButton)  # 同じ所の印も選ばない
     assert clicked == [] and bar.buttons()[-2].text() == event_label(h.events[-2])
+    bar.deleteLater()
+
+
+@pytest.mark.parametrize("visible", [False, True], ids=["hidden", "visible"])
+@pytest.mark.parametrize("keep", [0, 1], ids=["clear", "shrink"])
+def test_release_of_removed_marker_does_not_activate_new_event(qapp, keep, visible):
+    from PyQt5.QtTest import QTest
+    h, bar = History(), tl.TimelineBar()
+    if keep:
+        h.add_load("CT A")
+    h.add_load("CT B")
+    bar.set_events(h.events, h.current)
+    bar.setVisible(visible)
+    clicked = []
+    bar.marker_clicked.connect(clicked.append)
+    pressed = bar.buttons()[-1]
+    QTest.mousePress(pressed, QtCore.Qt.LeftButton)
+    if keep:
+        h.events.pop()
+        h.move_to(0)
+    else:
+        h.clear()
+    bar.set_events(h.events, h.current)
+    assert not pressed.held
+    h.add_load("CT C")                         # 古い印が消える前に同じ番号を使う
+    bar.set_events(h.events, h.current)
+    QTest.mouseRelease(pressed, QtCore.Qt.LeftButton)
+    assert clicked == []
+    QTest.mouseClick(bar.buttons()[-1], QtCore.Qt.LeftButton)
+    assert clicked == [keep]
     bar.deleteLater()
 
 

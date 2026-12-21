@@ -8,7 +8,11 @@ from __future__ import annotations
 import functools
 import hashlib
 import logging
+import os
+import re
+import shutil
 import sys
+import types
 from pathlib import Path
 
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -281,25 +285,48 @@ def _draw_icon(shape: str, color: str, scale: int) -> QtGui.QImage:
     return paint_on(QtGui.QImage(size, size, QtGui.QImage.Format_ARGB32), scale, paint)
 
 
-def write_icons(folder: Path) -> dict[str, str] | None:
-    """印の画像 (Retina 用の @2x も) を書き、名前 -> パスを返す。書けなければ None。
+def _stable(obj):
+    """code の定数を、どの起動でも同じ形にする (入れ子の関数の repr の番地や、集合の順番を除く)。"""
+    if isinstance(obj, types.CodeType):
+        return obj.co_code, obj.co_names, _stable(obj.co_consts)
+    if isinstance(obj, (tuple, frozenset)):
+        items = tuple(_stable(c) for c in obj)
+        return tuple(sorted(items, key=repr)) if isinstance(obj, frozenset) else items
+    return obj
 
-    中身ごとのフォルダに書き、同じ絵が既にあれば書かない (起動のたびに書くと遅い)。
+
+@functools.lru_cache(maxsize=1)
+def icon_key() -> str:
+    """印の絵が変わったときだけ変わる鍵。"""
+    return hashlib.sha1(repr((ICONS, ICON_SIZE, _stable(_draw_icon.__code__)))
+                        .encode()).hexdigest()[:12]
+
+
+def write_icons(folder: Path) -> dict[str, str] | None:
+    """印の画像 (Retina 用の @2x も) を folder に書き、名前 -> パスを返す。書けなければ None。
+
+    前の起動と同じ絵が揃っていれば書かない (起動のたびに書くと遅い)。
     """
-    code = _draw_icon.__code__
-    key = hashlib.sha1(repr((ICONS, ICON_SIZE, code.co_code, code.co_consts))
-                       .encode()).hexdigest()[:12]
-    folder = Path(folder) / key
-    done = folder / ".done"
+    folder, stamp = Path(folder), f".icons-{icon_key()}"
+    files = {f"{name}{suffix}.png" for name in ICONS for suffix in ("", "@2x")} | {stamp}
     try:
-        if not done.exists():
+        try:
+            have = {entry.name for entry in os.scandir(folder)}     # 1 回で全部を確かめる
+        except FileNotFoundError:
+            have = set()
+        if not have >= files:
             folder.mkdir(parents=True, exist_ok=True)
+            for old in folder.iterdir():        # 前の絵の印と、前の版が鍵ごとに作ったフォルダ
+                if old.name.startswith(".icons-"):
+                    old.unlink()
+                elif old.is_dir() and re.fullmatch(r"[0-9a-f]{12}", old.name):
+                    shutil.rmtree(old, ignore_errors=True)
             for name, (shape, color) in ICONS.items():
                 for scale, suffix in ((1, ""), (2, "@2x")):
                     path = folder / f"{name}{suffix}.png"
                     if not _draw_icon(shape, color, scale).save(str(path), "PNG"):
                         raise OSError(f"{path} を書けません")
-            done.touch()
+            (folder / stamp).touch()
     except OSError as exc:
         log.warning("チェックボックスなどの印を用意できませんでした: %s", exc)
         return None

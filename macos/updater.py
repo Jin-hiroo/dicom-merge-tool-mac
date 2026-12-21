@@ -1,15 +1,8 @@
 """GitHub Releases からの自己アップデート (Qt に依存しない部分)。
 
-流れ:
-  1. fetch_latest()     最新リリースを GitHub API で調べる
-  2. is_newer()         今のバージョンと比べる
-  3. download()         DMG を落とし、SHA-256 を照合する
-  4. stage_from_dmg()   DMG をマウントし、新しい .app をインストール先の隣にコピーして検証する
-  5. schedule_swap()    このプロセスが終わったら旧 .app と入れ替えて (必要なら) 再起動する
-
-通信するのはユーザーが「アップデートを確認…」を選んだときだけで、行き先は
-GitHub (api.github.com とダウンロード用の github.com / objects.githubusercontent.com)
-のみ。患者データやファイルの情報は一切送らない。
+fetch_latest (最新を調べる) -> is_newer -> download (DMG と SHA-256 の照合) ->
+stage_from_dmg (新しい .app を隣にコピーして検証) -> schedule_swap (終了後に入れ替えて再起動)。
+通信は「アップデートを確認…」を選んだときだけ、行き先は GitHub のみ。患者データは送らない。
 """
 from __future__ import annotations
 

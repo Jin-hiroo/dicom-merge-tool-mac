@@ -1,41 +1,13 @@
 """center_axes.py: 3D ビューの真ん中の XYZ 軸。"""
-import os
-import sys
-import tempfile
-from pathlib import Path
-
 import numpy as np
 import pytest
+import vtk
+from vtkmodules.util import numpy_support
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "macos"))
-
-if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
-        and not os.environ.get("QT_QPA_PLATFORM"):
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-
-import launcher  # noqa: E402
-
-if "app.core.session" not in sys.modules:
-    launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
-os.environ["HEAD3DV1_NO_RESTORE"] = "1"
-os.environ["HEAD3DV1_SETTINGS_SCOPE"] = "test-center-axes"
-
-import vtk  # noqa: E402
-from PyQt5 import QtCore, QtWidgets  # noqa: E402
-from vtkmodules.util import numpy_support  # noqa: E402
-
-import center_axes  # noqa: E402
-from center_axes import (Obstacle, clear_distance, convex_hull, fits, place_label,  # noqa: E402
+import center_axes
+from center_axes import (Obstacle, clear_distance, convex_hull, fits, place_label,
                          preferred_direction)
-from view_cube import up_for  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    yield app
-    QtCore.QSettings("head3Dv1", "test-center-axes").clear()
+from view_cube import up_for
 
 
 def test_convex_hull():

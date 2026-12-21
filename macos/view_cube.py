@@ -1,15 +1,8 @@
 """3D ビューの右上に置くビューキューブ (元コードの視点ボタンの代わり)。
 
-面には FRONT や TOP などの英語の字があり、3D の向きに合わせて一緒に回る。
-- 面を押すとその向きから見る (元コードの視点ボタンと同じ向き。画面の上は、
-  押した面の字がまっすぐ読める向きにする)
-- 辺や角を押すと斜めから見る
-- 左上の家のアイコンで正面に戻し、全体が収まるようにする
-カメラは滑らかに回して切り替える。
-
-VTK のレイヤー 2 に小さなレンダラーを重ねて描く (Qt の部品を VTK の上に重ねると
-macOS で透けないことがあるため)。クリックは元の操作スタイルのイベントに
-割り込んで受け、キューブの外なら元の回転・移動にそのまま渡す。
+面 (FRONT など) を押すとその向きから、辺や角を押すと斜めから、家のアイコンで正面から全体を見る。
+カメラは滑らかに回す。VTK のレイヤー 2 に重ねて描き (Qt の部品を重ねると macOS で透けないこと
+がある)、クリックは操作スタイルのイベントに割り込んで受ける。
 """
 from __future__ import annotations
 
@@ -51,12 +44,8 @@ def _unit(v) -> np.ndarray:
 
 
 def up_for(direction) -> np.ndarray:
-    """その向きから見たときの画面の上。体軸 (Z) が上に来るようにする。
-
-    真上・真下から見るときは、前から上・下へ回り込んだときと同じ向き (上の面は
-    後ろ側、下の面は前側が画面の上) にする。面の字もこの向きに書くので、
-    斜め前から見ても、面を押して真上から見ても字がまっすぐ読める。
-    """
+    """その向きから見たときの画面の上 (体軸 Z が上)。真上・真下からは、前から回り込んだときと
+    同じ向きにする (面の字もこの向きに書くので、どこから見ても字がまっすぐ読める)。"""
     d = _unit(direction)
     z = np.array([0.0, 0.0, 1.0])
     up = z - np.dot(z, d) * d
@@ -83,22 +72,14 @@ def region_patches(region, edge: float = EDGE, lift: float = 0.004) -> vtk.vtkPo
     for axis in range(3):
         if region[axis] == 0:
             continue
-        ranges = []
-        for i in range(3):
-            if i == axis:
-                ranges.append(None)
-            elif region[i] == 0:
-                ranges.append((-0.5 + edge, 0.5 - edge))
-            else:
-                ranges.append(tuple(sorted((region[i] * (0.5 - edge), region[i] * 0.5))))
-        (a, b) = [i for i in range(3) if i != axis]
-        corners = ((0, 0), (1, 0), (1, 1), (0, 1))
+        ranges = [None if i == axis else (-0.5 + edge, 0.5 - edge) if region[i] == 0
+                  else tuple(sorted((region[i] * (0.5 - edge), region[i] * 0.5)))
+                  for i in range(3)]
+        a, b = [i for i in range(3) if i != axis]
         ids = []
-        for ca, cb in corners:
+        for ca, cb in ((0, 0), (1, 0), (1, 1), (0, 1)):
             p = [0.0, 0.0, 0.0]
-            p[axis] = region[axis] * (0.5 + lift)
-            p[a] = ranges[a][ca]
-            p[b] = ranges[b][cb]
+            p[axis], p[a], p[b] = region[axis] * (0.5 + lift), ranges[a][ca], ranges[b][cb]
             ids.append(points.InsertNextPoint(p))
         polys.InsertNextCell(4, ids)
     poly = vtk.vtkPolyData()
@@ -163,22 +144,16 @@ def home_image(color: str, px: int = 96) -> QtGui.QImage:
     img.fill(QtCore.Qt.transparent)
     p = QtGui.QPainter(img)
     p.setRenderHint(QtGui.QPainter.Antialiasing)
-    s = px / 24.0                                     # 24 の格子で描く
+    s = px / 24.0                                     # 24 の格子で描く (屋根と壁)
     path = QtGui.QPainterPath()
-    path.moveTo(3 * s, 11.5 * s)
-    path.lineTo(12 * s, 3.5 * s)
-    path.lineTo(21 * s, 11.5 * s)
-    path.moveTo(5.5 * s, 9.5 * s)
-    path.lineTo(5.5 * s, 20.5 * s)
-    path.lineTo(10 * s, 20.5 * s)
-    path.lineTo(10 * s, 14.5 * s)
-    path.lineTo(14 * s, 14.5 * s)
-    path.lineTo(14 * s, 20.5 * s)
-    path.lineTo(18.5 * s, 20.5 * s)
-    path.lineTo(18.5 * s, 9.5 * s)
-    pen = QtGui.QPen(QtGui.QColor(color), 2.2 * s, QtCore.Qt.SolidLine,
-                     QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
-    p.setPen(pen)
+    for line in (((3, 11.5), (12, 3.5), (21, 11.5)),
+                 ((5.5, 9.5), (5.5, 20.5), (10, 20.5), (10, 14.5), (14, 14.5), (14, 20.5),
+                  (18.5, 20.5), (18.5, 9.5))):
+        path.moveTo(line[0][0] * s, line[0][1] * s)
+        for x, y in line[1:]:
+            path.lineTo(x * s, y * s)
+    p.setPen(QtGui.QPen(QtGui.QColor(color), 2.2 * s, QtCore.Qt.SolidLine,
+                        QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
     p.drawPath(path)
     p.end()
     return img
@@ -221,6 +196,7 @@ class ViewCube:
         self.highlight.PickableOff()
         self.highlight.VisibilityOff()
         self.renderer.AddActor(self.highlight)
+        self._patches: dict = {}            # 強調する範囲 -> 形 (動かすたびに作らない)
 
         self._home_tex = {False: _texture(home_image(ICON_COLOR)),
                           True: _texture(home_image("#ffffff"))}
@@ -371,16 +347,15 @@ class ViewCube:
 
     # -- マウス -------------------------------------------------------------
     def _event_hit(self):
-        x, y = self.interactor.GetEventPosition()
-        return self.hit(x, y)
+        return self.hit(*self.interactor.GetEventPosition())
 
     def _on_press(self, *_):
         self.cancel()                 # 回している途中なら、いま見えている向きで止める
         target = self._event_hit()
         if target is None:
             self.style.OnLeftButtonDown()
-            return
-        self.pressed = target
+        else:
+            self.pressed = target
 
     def _on_release(self, *_):
         if self.pressed is None:
@@ -406,11 +381,13 @@ class ViewCube:
         if target is None or target == HOME:
             self.highlight.VisibilityOff()
         else:
-            self.highlight.GetMapper().SetInputData(region_patches(target))
+            if target not in self._patches:
+                self._patches[target] = region_patches(target)
+            self.highlight.GetMapper().SetInputData(self._patches[target])
             self.highlight.VisibilityOn()
         self.home.SetTexture(self._home_tex[target == HOME])
-        cursor = QtCore.Qt.PointingHandCursor if target is not None else QtCore.Qt.ArrowCursor
-        self.interactor.setCursor(QtGui.QCursor(cursor))
+        self.interactor.setCursor(QtGui.QCursor(
+            QtCore.Qt.ArrowCursor if target is None else QtCore.Qt.PointingHandCursor))
         self.viewer.render()
 
     # -- 視点を変える -------------------------------------------------------
@@ -424,11 +401,8 @@ class ViewCube:
         cam = self.viewer.renderer.GetActiveCamera()
         start = _frame(-np.asarray(cam.GetDirectionOfProjection()), cam.GetViewUp())
         end = _frame(direction, up)
-        self._anim = {
-            "slerp": Slerp([0.0, 1.0], Rotation.from_matrix([start, end])),
-            "direction": direction, "up": up,
-            "fit": target == HOME,
-        }
+        self._anim = {"slerp": Slerp([0.0, 1.0], Rotation.from_matrix([start, end])),
+                      "direction": direction, "up": up, "fit": target == HOME}
         self.set_hover(None)          # 回ると強調した場所がマウスの下からずれるので消す
         self.clock.start()
         self.timer.start()
@@ -452,11 +426,9 @@ class ViewCube:
             return
         t = min(1.0, self.clock.elapsed() / DURATION_MS)
         if t >= 1.0:
-            self.timer.stop()
-            self._finish()
+            self.stop()
             return
-        eased = 1 - (1 - t) ** 3
-        m = anim["slerp"]([eased]).as_matrix()[0]
+        m = anim["slerp"]([1 - (1 - t) ** 3]).as_matrix()[0]
         self._place(m[:, 2], m[:, 1])
 
     def _finish(self):

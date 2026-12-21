@@ -1,15 +1,59 @@
-"""テスト全体の後片付け。
+"""テスト全体の準備と後片付け。
 
-閉じたメインウィンドウを Python のごみ集め (循環参照の回収) に任せると、
-VTK の描画先がまだ残った状態で消されてプロセスごと落ちることがある
-(どの時点で回収されるかは、それまでに作った物の量で変わる)。
-そこで各テストの後に、一番上のウィンドウを (開いていれば描画先を畳んで隠してから) Qt の手順で消しておく。
+各テストの前に: macos/ を import できるようにし、元コードの書込先を一時フォルダへ向け
+(app.core.session の import より前でないといけない)、ユーザーの設定・セッションに触れない。
 """
+import os
+import sys
+import tempfile
+from pathlib import Path
+
 import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "macos"))
+# 画面の無い Linux では offscreen で動かす (macOS ではそのまま)
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
+        and not os.environ.get("QT_QPA_PLATFORM"):
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["HEAD3DV1_NO_RESTORE"] = "1"
+os.environ["HEAD3DV1_SETTINGS_SCOPE"] = SCOPE = "test-mac"
+
+import launcher  # noqa: E402
+
+if "app.core.session" not in sys.modules:
+    launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
+
+# 元コードのメインウィンドウ (VTK) を使うテスト
+needs_screen = pytest.mark.skipif(os.environ.get("QT_QPA_PLATFORM") == "offscreen",
+                                  reason="元コードのメインウィンドウ (VTK) は実画面が必要")
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    from PyQt5 import QtCore, QtWidgets
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    yield app
+    QtCore.QSettings("head3Dv1", SCOPE).clear()
+
+
+@pytest.fixture
+def settings(qapp):
+    from PyQt5 import QtCore
+    s = QtCore.QSettings("head3Dv1", "test-mac-panel")
+    s.clear()
+    yield s
+    s.clear()
 
 
 @pytest.fixture(autouse=True)
 def _delete_closed_windows():
+    """閉じたメインウィンドウを Qt の手順で消す。
+
+    ごみ集めに任せると VTK の描画先が残ったまま消されて落ちることがある。close() は
+    使わない (元コードの closeEvent がもう戻ったテスト用の設定に書く)。処理中のスレッドと
+    3D ビューの描画先だけを畳み、隠してから消す。
+    """
     yield
     try:
         from PyQt5 import QtCore, QtWidgets
@@ -18,22 +62,14 @@ def _delete_closed_windows():
     app = QtWidgets.QApplication.instance()
     if app is None:
         return
-    # 表示したまま残ったウィンドウも片付ける (macOS では描画先の大きさを決めるために
-    # テストでウィンドウを表示する。残ったままだと、後のテストで部品を消したときに落ちる)。
-    # close() は使わない: 元コードの closeEvent が環境設定を書き、一時ファイルを掃除するが、
-    # この時点ではテストの設定の切り替え (scope や monkeypatch) がもう戻っている。
-    # 処理中のスレッドと 3D ビューの描画先だけを畳んで (closeEvent の最初の 2 つ)、隠してから消す
     closed = [w for w in app.topLevelWidgets() if isinstance(w, QtWidgets.QMainWindow)]
     for window in closed:
         if window.isVisible():
-            # 処理中のスレッドを先に畳む (動いたまま部品ごと消すとプロセスが落ちる)
-            shutdown = getattr(getattr(window, "runner", None), "shutdown", None)
-            if shutdown is not None:
-                shutdown()
-            close_viewer = getattr(getattr(window, "viewer3d", None), "close_viewer", None)
-            if close_viewer is not None:
-                close_viewer()
-            window.hide()                  # closeEvent は呼ばれない
+            for owner, name in (("runner", "shutdown"), ("viewer3d", "close_viewer")):
+                fn = getattr(getattr(window, owner, None), name, None)
+                if fn is not None:
+                    fn()
+            window.hide()
         window.deleteLater()
     if closed:
         QtWidgets.QApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)

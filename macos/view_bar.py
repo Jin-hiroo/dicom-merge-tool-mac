@@ -210,6 +210,23 @@ def pixel_ratio(widget) -> float:
         return 1.0
 
 
+def vtk_matrix(m: vtk.vtkMatrix4x4) -> np.ndarray:
+    return np.array(m.GetData(), float).reshape(4, 4)
+
+
+def project_points(mat, size, viewport, points) -> np.ndarray:
+    """3D の点 (N x 3) を、合成した投影行列 mat で表示座標 (N x 2、下が 0) に写す
+    (vtkRenderer.WorldToDisplay と同じ式)。"""
+    w, h = size
+    vx0, vy0, vx1, vy1 = viewport
+    pts = np.atleast_2d(np.asarray(points, float))
+    hom = np.hstack([pts, np.ones((len(pts), 1))]) @ mat.T
+    wcol = np.where(np.abs(hom[:, 3:4]) < 1e-12, 1e-12, hom[:, 3:4])
+    ndc = hom[:, :2] / wcol
+    return np.column_stack([(ndc[:, 0] + 1) / 2 * (vx1 - vx0) * w + vx0 * w,
+                            (ndc[:, 1] + 1) / 2 * (vy1 - vy0) * h + vy0 * h])
+
+
 # -- 絵 ---------------------------------------------------------------------
 def _color(value) -> QtGui.QColor:
     if isinstance(value, (QtGui.QColor, str)):

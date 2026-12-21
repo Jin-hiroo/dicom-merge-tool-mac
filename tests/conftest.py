@@ -3,6 +3,7 @@
 各テストの前に: macos/ を import できるようにし、元コードの書込先を一時フォルダへ向け
 (app.core.session の import より前でないといけない)、ユーザーの設定・セッションに触れない。
 """
+import gc
 import os
 import sys
 import tempfile
@@ -52,7 +53,8 @@ def _delete_closed_windows():
 
     ごみ集めに任せると VTK の描画先が残ったまま消されて落ちることがある。close() は
     使わない (元コードの closeEvent がもう戻ったテスト用の設定に書く)。処理中のスレッドと
-    3D ビューの描画先だけを畳み、隠してから消す。
+    3D ビューの描画先だけを畳み、隠してから消す。親の無い部品の輪 (lambda の接続など) も
+    ここで集める。Qt が全部品を回している最中 (setStyle など) に集まると消えた部品を触って落ちる。
     """
     yield
     try:
@@ -73,3 +75,4 @@ def _delete_closed_windows():
         window.deleteLater()
     if closed:
         QtWidgets.QApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    gc.collect()

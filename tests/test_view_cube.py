@@ -1,37 +1,10 @@
 """view_cube.py: 3D ビュー右上のビューキューブ。"""
-import os
-import sys
-import tempfile
-from pathlib import Path
-
 import numpy as np
 import pytest
+from PyQt5 import QtWidgets
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "macos"))
-
-if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
-        and not os.environ.get("QT_QPA_PLATFORM"):
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-
-import launcher  # noqa: E402
-
-if "app.core.session" not in sys.modules:
-    launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
-os.environ["HEAD3DV1_NO_RESTORE"] = "1"
-os.environ["HEAD3DV1_SETTINGS_SCOPE"] = "test-view-cube"
-
-from PyQt5 import QtCore, QtWidgets  # noqa: E402
-
-import view_cube  # noqa: E402
-from view_cube import HOME, region_at, region_patches, up_for  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    yield app
-    QtCore.QSettings("head3Dv1", "test-view-cube").clear()
+import view_cube
+from view_cube import HOME, region_at, region_patches, up_for
 
 
 def test_region_at_face_edge_corner():

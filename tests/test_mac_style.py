@@ -1,26 +1,11 @@
 """mac_style.py: 暗い配色の仕上げ (Fusion + 色の組 + 追加のスタイルシート)。"""
-import os
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PyQt5 import QtCore, QtGui, QtWidgets
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "macos"))
-
-if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
-        and not os.environ.get("QT_QPA_PLATFORM"):
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-
-from PyQt5 import QtCore, QtGui, QtWidgets  # noqa: E402
-
-import mac_style  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+import mac_style
 
 
 @pytest.fixture

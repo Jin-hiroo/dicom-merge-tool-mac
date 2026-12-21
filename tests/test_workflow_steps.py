@@ -1,29 +1,14 @@
 """workflow_steps.py: 手順タブ・右の道具パネル・左右の畳み込み。"""
 import os
-import sys
-import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PyQt5 import QtCore, QtWidgets
+
+import workflow_steps as ws
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "macos"))
-
-if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
-        and not os.environ.get("QT_QPA_PLATFORM"):
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-
-import launcher  # noqa: E402
-
-if "app.core.session" not in sys.modules:
-    launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
-os.environ["HEAD3DV1_NO_RESTORE"] = "1"
-
-from PyQt5 import QtCore, QtWidgets  # noqa: E402
-
-import workflow_steps as ws  # noqa: E402
-
 SCOPE = "test-workflow-steps"
 
 

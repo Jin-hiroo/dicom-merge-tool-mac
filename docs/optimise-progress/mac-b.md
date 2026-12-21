@@ -18,10 +18,11 @@ their tests. Status: finished (see "Open" for what is left).
 ## Tests
 
 - Before any change: 259 passed, 3 failed (Windows-only, outside this scope's code).
-- Now (full suite, 64ac6c8): 260 passed, 2 failed. The 2 failures are the same Windows-only
-  ones in test_updater (a POSIX path in test_install_problem, `/bin/sh` in
-  test_schedule_swap_waits_for_exit_then_replaces); base fails them the same way.
-- The 8 GUI test files of this scope pass 3 of 3 runs in a row (106 passed).
+- After the review fixes (full suite, native Qt platform): 264 passed, 2 failed. The 2
+  failures are the same Windows-only ones in test_updater (a POSIX path in
+  test_install_problem, `/bin/sh` in test_schedule_swap_waits_for_exit_then_replaces); base
+  fails them the same way. (Before the fixes: 260 passed; the 4 new tests make 264.)
+- The 8 GUI test files of this scope pass 2 of 2 runs in a row after the fixes (110 passed).
 
 ## What changed
 
@@ -55,6 +56,54 @@ their tests. Status: finished (see "Open" for what is left).
    while Qt walked every widget in `app.setStyle` / `app.setStyleSheet`
    (heap corruption 0xc0000374). Base only escaped by GC timing; removing the per-file
    fixtures shifted it. conftest now collects after each test, at a safe point.
+
+## Review fixes (Codex review of the merged branch)
+
+3. Thumbnails after quit: the shared executor ran every queued job after Qt had quit and the
+   cache was gone (five 150 ms jobs: the process ended about 800 ms after quit). Now a
+   cache's queued jobs are cancelled when the cache is freed (`weakref.finalize`; Qt's
+   `destroyed` signal crashed when it fired inside garbage collection), and `aboutToQuit`
+   shuts the executor down with `wait=False, cancel_futures=True` (a new one is made if
+   thumbnails are asked for again). Same scenario now: about 190 to 260 ms from quit to exit
+   (the one running job plus interpreter teardown). The deadlock fix is unchanged.
+   Test: test_queued_thumbnails_are_dropped_with_their_cache_and_on_quit.
+4. Icon cache key: `repr(code.co_consts)` held a nested function's address, so every launch
+   wrote a new folder. The key now serialises the drawing code without addresses (bytecode,
+   names, constants, sets sorted) and is the same across processes and hash seeds. The icons
+   go back to a fixed folder (`theme/`, as in base) with a `.icons-<key>` stamp; one
+   directory listing checks the stamp and all 24 PNGs (a missing PNG is redrawn). When it
+   redraws, old stamps and the 12-hex folders from the previous build are removed.
+   Test: test_icon_key_is_the_same_every_launch_and_old_folders_go.
+5. Font in cache keys: `QFont.key()` leaves out letter and word spacing, stretch,
+   capitalization, kerning, hinting and style strategy. `series_view.font_key()` adds them
+   and is used by the wrap cache, the row layout and pixmap caches and the card cache.
+   Test: test_wrap_cache_tells_letter_spacing_apart (+5 px spacing gives 3 lines, not the
+   cached 2).
+6. BrowserTree defaults: without color_fn / is_previewed it again uses upstream's
+   color_for_key and the panel's preview entry, as in base.
+   Test: test_tree_without_callbacks_uses_upstream_color_and_preview.
+
+Each new test fails on the code before the fixes.
+
+Touched paths after the fixes (ms, best of 10 x3 rounds, base / previous head b415f44 /
+fixed tree interleaved; the machine was at about 70% CPU from other sessions, so absolute
+values are higher than in the table below):
+
+| path | base | previous head | fixed |
+|---|---|---|---|
+| style_apply (best of 15 x3) | 19.0 | 0.6 | 0.7 |
+| thumbnail_shade | 51.2 | 25.0 | 25.2 |
+| thumbnail_tint | 4.1 | 2.3 | 2.1 |
+| browser_refresh | 29.6 | 9.8 | 10.8 |
+| browser_paint | 8.4 | 1.9 | 2.2 |
+| browser_resize | 30.7 | 9.1 | 10.3 |
+| thumbs_paint | 4.1 | 1.1 | 0.9 |
+| thumbs_resize | 15.8 | 7.7 | 6.6 |
+
+The speed-ups hold (fixed vs base: -96% style, -51% shade, -64% refresh, -74% paint,
+-66% resize, -78% card paint, -58% card resize); the fixed tree is within run-to-run noise
+of the previous head. The cached icon check costs about 0.15 ms more than the old single
+`.done` stat (0.49 vs 0.35 ms, once per launch), the price of noticing missing PNGs.
 
 ## Numbers (ms, lower is better; base -> new)
 
@@ -101,14 +150,16 @@ Why some paths are under 50%:
 
 | | base | now | change |
 |---|---|---|---|
-| all lines | 9036 | 8491 | -6.0% |
-| non-blank lines | 7693 | 7232 | -6.0% |
+| all lines | 9036 | 8633 | -4.5% |
+| non-blank lines | 7693 | 7351 | -4.4% |
+
+(Before the review fixes: 8491 / 7232, -6.0%. The fixes and their 4 tests added 142 lines.)
 
 bench/bench_mac_b.py (316 lines, new) is not counted.
 
 ## Open
 
-- Line target (30% fewer) not reached: -6%. There is no dead code left in scope (the only
+- Line target (30% fewer) not reached: -4.5%. There is no dead code left in scope (the only
   test-only helpers are item_for_row and visible_rows); getting to -30% would mean deleting
   most comments and blank lines or removing features or tests.
 - Not every path reached 50% (see the notes under the numbers).

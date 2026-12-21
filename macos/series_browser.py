@@ -479,14 +479,15 @@ def apply_color(panel, row: int, color) -> bool:
 class BrowserTree(QtWidgets.QTreeWidget):
     """元コードの一覧の行を木に並べて見せる。選択は元コードの一覧と同期する。
 
-    color(entry) と is_previewed(entry) は SeriesView から渡される。
+    color(entry) と is_previewed(entry) は SeriesView から渡される (無ければ元コードの色と下見)。
     """
 
     def __init__(self, panel, settings=None, color_fn=None, is_previewed=None):
         super().__init__()
         self.panel = panel
         self._settings = settings
-        self.color, self.is_previewed = color_fn, is_previewed
+        self.color = color_fn or self._own_color
+        self.is_previewed = is_previewed or self._own_preview
         self._syncing = False
         self._items: dict[int, QtWidgets.QTreeWidgetItem] = {}
         self._collapsed = set(self._load_collapsed())
@@ -513,6 +514,13 @@ class BrowserTree(QtWidgets.QTreeWidget):
         self.itemExpanded.connect(lambda item: self._remember(item, expanded=True))
         self.itemCollapsed.connect(lambda item: self._remember(item, expanded=False))
         panel.list.currentRowChanged.connect(self.follow_row)
+
+    def _own_color(self, entry):
+        from app.ui.series_panel import color_for_key
+        return color_for_key(entry, self.panel.display_key(entry))
+
+    def _own_preview(self, entry) -> bool:
+        return entry is not None and entry is getattr(self.panel, "_preview_entry", None)
 
     def eye_state(self, entry):
         if self.visibility is None or entry is None:

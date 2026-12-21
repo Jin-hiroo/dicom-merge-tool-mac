@@ -1,14 +1,16 @@
 """シリーズ一覧の見出し・表示の切替・サムネイル (元コードの SeriesPanel はそのまま使う)。
 
 リストは結合結果が元を含む木 (series_browser.py)、サムネイルは 3D を斜め前から見た絵のカード。
-選択・役割・削除は元コードの行番号のまま扱う。サムネイルは numpy だけで QThreadPool で描く
+選択・役割・削除は元コードの行番号のまま扱う。サムネイルは numpy だけで別スレッドで描く
 (VTK の描画をスレッドで行うと macOS で落ちうる)。
 """
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, wait as wait_jobs
 
 import numpy as np
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -165,23 +167,24 @@ def tint(shade_mask, color) -> QtGui.QImage:
     return QtGui.QImage(out.data, w, h, 4 * w, QtGui.QImage.Format_RGBA8888).copy()
 
 
-class _JobSignals(QtCore.QObject):
-    done = QtCore.pyqtSignal(object, object)        # key, (shade, mask) | None
+class _Relay(QtCore.QObject):
+    done = QtCore.pyqtSignal(object, object, object)    # 頼んだ cache の番号, key, (shade, mask) | None
 
 
-class _ThumbJob(QtCore.QRunnable):
-    def __init__(self, key, volume, threshold, signals):
-        super().__init__()
-        self.key, self.volume, self.threshold, self.signals = key, volume, threshold, signals
+# Qt のスレッドプールは持ち主と一緒に消すとき、GIL を握ったまま仕事を待って固まる。
+# Python のスレッド 1 本 (重い処理の邪魔をしない) で作り、消えない中継から返す
+_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="thumbnail")
+_RELAY = _Relay()
+_TOKENS = itertools.count()
 
-    def run(self):
-        try:
-            v = self.volume
-            result = render_shade(v.array, v.spacing, v.direction, self.threshold)
-        except Exception:                               # noqa: BLE001
-            log.exception("サムネイルを作れませんでした")
-            result = None
-        self.signals.done.emit(self.key, result)
+
+def _make_shade(token, key, volume, threshold):
+    try:
+        result = render_shade(volume.array, volume.spacing, volume.direction, threshold)
+    except Exception:                               # noqa: BLE001
+        log.exception("サムネイルを作れませんでした")
+        result = None
+    _RELAY.done.emit(token, key, result)
 
 
 class ThumbnailCache(QtCore.QObject):
@@ -190,10 +193,9 @@ class ThumbnailCache(QtCore.QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._pool = QtCore.QThreadPool(self)
-        self._pool.setMaxThreadCount(1)                 # 重い処理の邪魔をしない
-        self._signals = _JobSignals(self)
-        self._signals.done.connect(self._on_done)
+        self._token = next(_TOKENS)
+        self._jobs: set = set()                         # 作りかけ (wait 用)
+        _RELAY.done.connect(self._on_relay)             # 消えると Qt が切る
         self._shades: OrderedDict = OrderedDict()       # key -> (volume, result)
         self._images: OrderedDict = OrderedDict()       # (key, color) -> QImage
         self._pending: dict = {}                        # key -> volume (計算中)
@@ -205,7 +207,9 @@ class ThumbnailCache(QtCore.QObject):
         if hit is None or hit[0] is not volume:          # id の使い回しに備える
             if key not in self._pending:
                 self._pending[key] = volume
-                self._pool.start(_ThumbJob(key, volume, threshold, self._signals))
+                job = _POOL.submit(_make_shade, self._token, key, volume, threshold)
+                self._jobs.add(job)
+                job.add_done_callback(self._jobs.discard)
             return None
         self._shades.move_to_end(key)
         if hit[1] is None:
@@ -234,6 +238,10 @@ class ThumbnailCache(QtCore.QObject):
                 del store[key]
         self._drop(lambda key: key[0] in keep)
 
+    def _on_relay(self, token, key, result):
+        if token == self._token:
+            self._on_done(key, result)
+
     def _on_done(self, key, result):
         volume = self._pending.pop(key, None)
         if volume is None:                  # 計算中に一覧から消えた
@@ -247,7 +255,7 @@ class ThumbnailCache(QtCore.QObject):
         self.updated.emit()
 
     def wait(self, msecs: int = 30_000) -> bool:
-        return self._pool.waitForDone(msecs)
+        return not wait_jobs(list(self._jobs), msecs / 1000).not_done
 
 
 # ---------------------------------------------------------------------------

@@ -628,8 +628,9 @@ class Measure3D:
         return [a for a in found if a.GetVisibility() and a.GetPickable()]
 
     def _locator(self, data) -> vtk.vtkAbstractCellLocator | None:
-        """クリックがすぐ当たるよう面の索引を作り、メッシュが変わるまで使い回す。"""
-        if not isinstance(data, vtk.vtkDataSet) or data.GetNumberOfCells() == 0:
+        """大きなメッシュでもクリックがすぐ当たるよう面の索引を作り、メッシュが変わるまで使い回す。
+        小さなメッシュには作らない (索引を使うと、端やその近くで当たり方が変わる)。"""
+        if not isinstance(data, vtk.vtkDataSet) or data.GetNumberOfCells() < 5000:
             return None
         cached = self._locators.get(id(data))
         if cached is not None and cached[0] == data.GetMTime() and cached[2] is data:

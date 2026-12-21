@@ -1,0 +1,25 @@
+{
+ "note": "same busy session: base = macos/ at 3146fe3, after = best of 2 runs",
+ "base": {
+  "measure.click (no render)": 3301.367499807384,
+  "measure.sync (per frame)": 10852.705333381891,
+  "measure.frame +render": 31090.176666718133,
+  "measure.mouse move (band) +render": 33256.14166678861,
+  "measure2d.paint (20 lines)": 7190.684999901957,
+  "timeline.add event (150)": 205369.16000128258,
+  "timeline.refresh (150)": 183650.5750005017,
+  "timeline.refresh (300)": 345251.19999889284,
+  "timeline.select marker": 644.606499990914
+ },
+ "after": {
+  "measure.click (no render)": 4131.69250023202,
+  "measure.sync (per frame)": 1938.7586667047192,
+  "measure.frame +render": 19375.76166674262,
+  "measure.mouse move (band) +render": 21629.681666672695,
+  "measure2d.paint (20 lines)": 5060.724999930244,
+  "timeline.add event (150)": 6088.34000013303,
+  "timeline.refresh (150)": 3088.184999069199,
+  "timeline.refresh (300)": 4895.08000027854,
+  "timeline.select marker": 548.9250000391621
+ }
+}

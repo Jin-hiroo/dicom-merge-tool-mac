@@ -128,13 +128,13 @@ def test_canvas_plane_mapping():
 # ---------------------------------------------------------------------------
 # 画面
 # ---------------------------------------------------------------------------
-def _sphere(radius=50.0, center=(0, 0, 0)):
+def _sphere(radius=50.0, center=(0, 0, 0), res=48):
     import vtk
     src = vtk.vtkSphereSource()
     src.SetRadius(radius)
     src.SetCenter(*center)
-    src.SetThetaResolution(48)
-    src.SetPhiResolution(48)
+    src.SetThetaResolution(res)
+    src.SetPhiResolution(res)
     src.Update()
     return src.GetOutput()
 
@@ -248,6 +248,33 @@ def test_two_clicks_measure_distance_on_surface(qapp, scope):
     assert tool.measurements == [] and tool.pending is None and tool._locators == {}
     assert not m.clear_action.isEnabled()
     assert not any(label.GetVisibility() for label in tool._labels)
+    _close(window)
+
+
+def test_small_mesh_picks_like_the_plain_picker(qapp, scope):
+    """小さなメッシュは索引なしで拾う (索引を使うと、端やその近くで当たり方が変わる)。"""
+    import vtk
+    window = _window(qapp)
+    viewer, tool = window.viewer3d, window.measure.tool3d
+    viewer.set_surface("fixed", _sphere(10.0, res=12))                 # 240 面
+    viewer.interactor.resize(600, 600)
+    viewer.interactor.GetRenderWindow().SetSize(600, 600)
+    cam = viewer.renderer.GetActiveCamera()
+    cam.ParallelProjectionOn()
+    cam.SetFocalPoint(0, 0, 0)
+    cam.SetPosition(0, 0, 100)
+    cam.SetViewUp(0, 1, 0)
+    cam.SetParallelScale(15)
+    viewer.renderer.ResetCameraClippingRange()
+    viewer.interactor.GetRenderWindow().Render()
+    plain = vtk.vtkCellPicker()
+    plain.SetTolerance(0.0005)
+    plain.PickFromListOn()
+    plain.AddPickList(viewer._actors["fixed"])
+    for xy in ((498, 300), (394, 462)):                                 # 端と、端の近く
+        assert plain.Pick(*xy, 0, viewer.renderer)
+        hit = tool.pick(*xy)
+        assert hit is not None and np.allclose(hit.world, plain.GetPickPosition(), atol=1e-9)
     _close(window)
 
 
@@ -422,12 +449,18 @@ def test_slice_measure_in_mm_on_the_shown_image(qapp, scope, monkeypatch):
     viewer2d.set_volumes(vol, None, 400)                     # 同じボリュームの描き直しでは残る
     assert len(tool.measurements) == 1
 
-    # 別の断面に動かすと出さない (計測は残る)
+    # 別の断面に動かすと出さない (計測は残る)。計測をやめると消える
     slider = viewer2d._sliders[2]
     start = slider.value()
     slider.setValue(80)
     assert abs(tool.slice_info(2)[0] - tool.measurements[0]["position"]) > 1
+    m.action.setChecked(False)
+    assert tool.measurements == [] and tool.pending is None
     slider.setValue(start)
+    m.action.setChecked(True)
+    assert tool.click(2, rect.center())
+    assert tool.click(2, QtCore.QPointF(rect.center().x() + 20, rect.center().y()))
+    assert len(tool.measurements) == 1
 
     # Moving だけにすると元コードは描き直さない (前の画像が残る)。
     # 計測は消え、残った古い画像では測らない (倍の大きさのボリュームの範囲で測らない)
@@ -452,8 +485,6 @@ def test_slice_measure_in_mm_on_the_shown_image(qapp, scope, monkeypatch):
     assert tool.slice_info(2) is not None and tool.click(2, rect.center())
     viewer2d.clear()
     assert tool.slice_info(2) is None
-    m.action.setChecked(False)
-    assert tool.measurements == [] and tool.pending is None
     _close(window)
 
 

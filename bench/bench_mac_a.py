@@ -239,16 +239,19 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--json")
     parser.add_argument("--macos")
+    parser.add_argument("--only", default="", help="gizmo,view_bar,measure,timeline の一部")
     args = parser.parse_args()
+    only = set(filter(None, args.only.split(",")))
     import move_gizmo
     move_gizmo.MoveGizmo._left_button_held = lambda self: True
     qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     window = make_window()
-    bench_gizmo(window, qapp)
-    bench_view_bar(window, qapp)
-    bench_measure(window)
-    bench_measure_2d(window, qapp)
-    bench_timeline(window)
+    for name, fn in (("gizmo", lambda: bench_gizmo(window, qapp)),
+                     ("view_bar", lambda: bench_view_bar(window, qapp)),
+                     ("measure", lambda: (bench_measure(window), bench_measure_2d(window, qapp))),
+                     ("timeline", lambda: bench_timeline(window))):
+        if not only or name in only:
+            fn()
     if args.json:
         Path(args.json).write_text(json.dumps(RESULTS, indent=1), encoding="utf-8")
     sys.stdout.flush()

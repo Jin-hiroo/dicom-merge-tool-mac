@@ -312,6 +312,13 @@ def _rounded(painter, rect, radius, fill=None, pen=None):
     painter.drawRoundedRect(QtCore.QRectF(rect), radius, radius)
 
 
+def font_key(font: QtGui.QFont) -> tuple:
+    """字の並びを変えるものを全部含む鍵 (QFont.key() には字間や幅などが入らない)。"""
+    return (font.key(), font.letterSpacingType(), font.letterSpacing(), font.wordSpacing(),
+            font.stretch(), font.capitalization(), font.kerning(), font.hintingPreference(),
+            font.styleStrategy())
+
+
 _WRAPPED: dict = {}
 
 
@@ -322,7 +329,7 @@ def wrap_text(text: str, font: QtGui.QFont, width: int, max_lines: int = MAX_LIN
     (一覧を描くたびに全部の行で測ると重い)。
     """
     width = max(int(width), 1)
-    key = (text, font.key(), width, max_lines)
+    key = (text, font_key(font), width, max_lines)
     lines = _WRAPPED.get(key)
     if lines is None:
         if len(_WRAPPED) > 4096:
@@ -418,7 +425,7 @@ class SeriesDelegate(QtWidgets.QStyledItemDelegate):
         key = (str(entry.title), entry.volume is not None, img is None or img.cacheKey(),
                entry.role if entry.role in BADGES else "", bool(entry.merged),
                view.is_previewed(entry), tuple(view.color(entry)), flags,
-               view.list.font().key(), rect.width(), rect.height(), dpr)
+               font_key(view.list.font()), rect.width(), rect.height(), dpr)
         pixmap = self._pixmaps.get(key)
         if pixmap is None:
             if len(self._pixmaps) > 120:

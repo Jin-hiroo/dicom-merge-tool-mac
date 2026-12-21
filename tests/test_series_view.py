@@ -300,3 +300,15 @@ def test_long_names_make_rows_and_cards_taller(qapp, settings):
     assert view.card_size().height() > card_h
     assert panel.list.gridSize() == view.card_size()
     panel.close()
+
+
+def test_wrap_cache_tells_letter_spacing_apart(qapp):
+    font = QtGui.QFont(qapp.font())
+    text = "CT シリーズ 頭部から頸部まで 造影あり 2 回目"
+    width = QtGui.QFontMetrics(font).horizontalAdvance(text) // 2 + 8
+    plain = series_view.wrap_text(text, font, width)
+    wide = QtGui.QFont(font)
+    wide.setLetterSpacing(QtGui.QFont.AbsoluteSpacing, 5)
+    spaced = series_view.wrap_text(text, wide, width)
+    series_view._WRAPPED.clear()
+    assert spaced == series_view.wrap_text(text, wide, width) and len(spaced) > len(plain)

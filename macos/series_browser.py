@@ -14,7 +14,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 
 from series_view import (BADGES, HOVER_BG, SELECTION, TEXT, TEXT_FAINT, TEXT_MUTED, WHITE,
                          _badge, _badge_width, _draw_lines, _rounded, _small_font, entry_status,
-                         wrap_text)
+                         font_key, wrap_text)
 
 log = logging.getLogger("head3Dv1")
 
@@ -297,7 +297,7 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
         loaded = getattr(entry, "volume", None) is not None
         role = getattr(entry, "role", "")
         key = (str(entry.title), entry_status(entry), loaded, role if role in BADGES else "",
-               self.tree.is_previewed(entry), self.tree.font().key(), geo["text_left"],
+               self.tree.is_previewed(entry), font_key(self.tree.font()), geo["text_left"],
                rect.right())
         lay = self._layouts.get(key)
         if lay is None:
@@ -351,7 +351,7 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
                      bool(getattr(entry, "merged", False)))
             key = (lay["key"], flags)
         else:
-            key = (node.row, node.title, node.ghost, tree.font().key())
+            key = (node.row, node.title, node.ghost, font_key(tree.font()))
         key += (node.depth, local.width(), local.height(), dpr)
         pixmap = self._pixmaps.get(key)
         if pixmap is None:

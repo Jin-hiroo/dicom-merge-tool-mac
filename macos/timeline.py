@@ -605,6 +605,10 @@ class TimelineBar(QtWidgets.QFrame):
 
     @staticmethod
     def _drop(widget):
+        if isinstance(widget, _Marker):
+            # 削除前に離しても同じ番号の新しい印を選ばない
+            widget.clicked.disconnect()
+            widget.held = False
         # 消えるまでの間に古い印が描かれないよう、すぐに外してから消す
         widget.hide()
         widget.setParent(None)
@@ -635,8 +639,6 @@ class TimelineBar(QtWidgets.QFrame):
             self.markers.insertWidget(at, self._buttons[-1], 0, QtCore.Qt.AlignVCenter)
         for i, (b, event) in enumerate(zip(self._buttons, events)):
             if b.held and b.item is not event:
-                # 押している間に中身が替わった: 離したときに別の項目を選ばないよう、押しを捨てる
-                b.clicked.disconnect()
                 fresh = self._marker(i)
                 self.markers.insertWidget(self.markers.indexOf(b), fresh, 0,
                                           QtCore.Qt.AlignVCenter)

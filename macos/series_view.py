@@ -9,6 +9,7 @@ from __future__ import annotations
 import itertools
 import logging
 import math
+import weakref
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, wait as wait_jobs
 
@@ -173,9 +174,33 @@ class _Relay(QtCore.QObject):
 
 # Qt のスレッドプールは持ち主と一緒に消すとき、GIL を握ったまま仕事を待って固まる。
 # Python のスレッド 1 本 (重い処理の邪魔をしない) で作り、消えない中継から返す
-_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="thumbnail")
+_POOL = _QUIT_HOOK = None
 _RELAY = _Relay()
 _TOKENS = itertools.count()
+
+
+def _executor() -> ThreadPoolExecutor:
+    global _POOL, _QUIT_HOOK
+    if _POOL is None:
+        _POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="thumbnail")
+    app = QtCore.QCoreApplication.instance()
+    if app is not None and _QUIT_HOOK is not app:
+        app.aboutToQuit.connect(_shutdown)          # 終わるときは残りを作らない
+        _QUIT_HOOK = app
+    return _POOL
+
+
+def _shutdown():
+    """待っている仕事を取り消して止める (いま作っている 1 枚だけは終わるまで動く)。"""
+    global _POOL
+    pool, _POOL = _POOL, None
+    if pool is not None:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _cancel(jobs):
+    for job in list(jobs):
+        job.cancel()
 
 
 def _make_shade(token, key, volume, threshold):
@@ -196,6 +221,8 @@ class ThumbnailCache(QtCore.QObject):
         self._token = next(_TOKENS)
         self._jobs: set = set()                         # 作りかけ (wait 用)
         _RELAY.done.connect(self._on_relay)             # 消えると Qt が切る
+        # 消えたら待っている分は作らない (destroyed はごみ集めの最中に呼ばれると落ちる)
+        weakref.finalize(self, _cancel, self._jobs)
         self._shades: OrderedDict = OrderedDict()       # key -> (volume, result)
         self._images: OrderedDict = OrderedDict()       # (key, color) -> QImage
         self._pending: dict = {}                        # key -> volume (計算中)
@@ -207,7 +234,7 @@ class ThumbnailCache(QtCore.QObject):
         if hit is None or hit[0] is not volume:          # id の使い回しに備える
             if key not in self._pending:
                 self._pending[key] = volume
-                job = _POOL.submit(_make_shade, self._token, key, volume, threshold)
+                job = _executor().submit(_make_shade, self._token, key, volume, threshold)
                 self._jobs.add(job)
                 job.add_done_callback(self._jobs.discard)
             return None
@@ -312,6 +339,13 @@ def _rounded(painter, rect, radius, fill=None, pen=None):
     painter.drawRoundedRect(QtCore.QRectF(rect), radius, radius)
 
 
+def font_key(font: QtGui.QFont) -> tuple:
+    """字の並びを変えるものを全部含む鍵 (QFont.key() には字間や幅などが入らない)。"""
+    return (font.key(), font.letterSpacingType(), font.letterSpacing(), font.wordSpacing(),
+            font.stretch(), font.capitalization(), font.kerning(), font.hintingPreference(),
+            font.styleStrategy())
+
+
 _WRAPPED: dict = {}
 
 
@@ -322,7 +356,7 @@ def wrap_text(text: str, font: QtGui.QFont, width: int, max_lines: int = MAX_LIN
     (一覧を描くたびに全部の行で測ると重い)。
     """
     width = max(int(width), 1)
-    key = (text, font.key(), width, max_lines)
+    key = (text, font_key(font), width, max_lines)
     lines = _WRAPPED.get(key)
     if lines is None:
         if len(_WRAPPED) > 4096:
@@ -418,7 +452,7 @@ class SeriesDelegate(QtWidgets.QStyledItemDelegate):
         key = (str(entry.title), entry.volume is not None, img is None or img.cacheKey(),
                entry.role if entry.role in BADGES else "", bool(entry.merged),
                view.is_previewed(entry), tuple(view.color(entry)), flags,
-               view.list.font().key(), rect.width(), rect.height(), dpr)
+               font_key(view.list.font()), rect.width(), rect.height(), dpr)
         pixmap = self._pixmaps.get(key)
         if pixmap is None:
             if len(self._pixmaps) > 120:

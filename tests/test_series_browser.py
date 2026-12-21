@@ -5,7 +5,8 @@ from PyQt5 import QtCore, QtGui, QtTest, QtWidgets
 
 from app.core import session
 from app.core.volume import Volume
-from app.ui.series_panel import ROLE_FIXED, ROLE_MOVING, SeriesEntry, SeriesPanel
+from app.ui.series_panel import (ROLE_FIXED, ROLE_MOVING, SeriesEntry, SeriesPanel,
+                                 color_for_key)
 import series_browser as sb
 import series_view
 
@@ -640,3 +641,17 @@ def test_main_window_browser_tree_keeps_arrow_keys(qapp, monkeypatch):
     finally:
         window._meshes = {}
         window.close()
+
+
+def test_tree_without_callbacks_uses_upstream_color_and_preview(qapp, settings):
+    panel = SeriesPanel()
+    panel.add_entries(_example())
+    tree = sb.BrowserTree(panel, settings=settings)
+    tree.rebuild()
+    tree.resize(300, 400)
+    assert not tree.grab().isNull()                             # 行を測って描ける
+    entry = panel.entries[0]
+    assert tuple(tree.color(entry)) == tuple(color_for_key(entry, panel.display_key(entry)))
+    assert not tree.is_previewed(entry)
+    panel._preview_entry = entry
+    assert tree.is_previewed(entry)

@@ -1,4 +1,7 @@
 """mac_style.py: 暗い配色の仕上げ (Fusion + 色の組 + 追加のスタイルシート)。"""
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -41,8 +44,8 @@ def test_write_icons_makes_every_image(qapp, tmp_path):
     icons = mac_style.write_icons(tmp_path / "theme")
     assert set(icons) == set(mac_style.ICONS)
     for name, path in icons.items():
-        folder = Path(path).parent
-        assert path == (folder / f"{name}.png").as_posix() and tmp_path / "theme" in folder.parents
+        folder = tmp_path / "theme"
+        assert path == (folder / f"{name}.png").as_posix()
         for suffix, scale in (("", 1), ("@2x", 2)):
             image = QtGui.QImage(str(folder / f"{name}{suffix}.png"))
             shape = mac_style.ICONS[name][0]
@@ -119,3 +122,18 @@ def test_hide_collapsed_frame_follows_checkbox(qapp):
     box.setChecked(False)
     assert box.property("collapsed") is True
     assert not mac_style.hide_collapsed_frame(SimpleNamespace())
+
+
+def test_icon_key_is_the_same_every_launch_and_old_folders_go(qapp, tmp_path):
+    code = "import mac_style; print(mac_style.icon_key())"
+    keys = {subprocess.run([sys.executable, "-c", code], cwd=Path(mac_style.__file__).parent,
+                           env=dict(os.environ, PYTHONHASHSEED=seed), capture_output=True,
+                           text=True, check=True).stdout for seed in ("1", "2")}
+    assert keys == {mac_style.icon_key() + "\n"}
+    stale = tmp_path / "0123456789ab"                  # 前の版が鍵ごとに作ったフォルダ
+    stale.mkdir()
+    icons = mac_style.write_icons(tmp_path)
+    png = Path(next(iter(icons.values())))
+    written = png.stat().st_mtime_ns
+    assert mac_style.write_icons(tmp_path) == icons and png.stat().st_mtime_ns == written
+    assert not [p for p in tmp_path.iterdir() if p.is_dir()]

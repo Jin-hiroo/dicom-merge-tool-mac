@@ -27,6 +27,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from vtkmodules.util import numpy_support
 
 from mac_style import CARD_BORDER, TEXT_MUTED, ui_font
+from view_bar import image_to_vtk, project_points, textured_quad, view_menu, vtk_matrix
 
 log = logging.getLogger("head3Dv1")
 
@@ -219,22 +220,6 @@ def _rgb(color: str, lighten: float = 0.0) -> tuple[float, float, float]:
     return tuple(v + (1 - v) * lighten for v in (c.redF(), c.greenF(), c.blueF()))
 
 
-def _matrix(m: vtk.vtkMatrix4x4) -> np.ndarray:
-    return np.array(m.GetData(), float).reshape(4, 4)
-
-
-def _project(mat, size, viewport, points) -> np.ndarray:
-    """3D の点 (N x 3) を、合成した投影行列 mat で表示座標 (N x 2) に写す。"""
-    w, h = size
-    vx0, vy0, vx1, vy1 = viewport
-    pts = np.atleast_2d(np.asarray(points, float))
-    hom = np.hstack([pts, np.ones((len(pts), 1))]) @ mat.T
-    wcol = np.where(np.abs(hom[:, 3:4]) < 1e-12, 1e-12, hom[:, 3:4])
-    ndc = hom[:, :2] / wcol
-    return np.column_stack([(ndc[:, 0] + 1) / 2 * (vx1 - vx0) * w + vx0 * w,
-                            (ndc[:, 1] + 1) / 2 * (vy1 - vy0) * h + vy0 * h])
-
-
 # ---------------------------------------------------------------------------
 # 形 (ハンドルの向きを 1 列目にした座標で作り、描くたびに世界座標へ写す)
 # ---------------------------------------------------------------------------
@@ -369,7 +354,6 @@ class MetricHud:
     """重なり誤差を 3D ビューの左下に出す小さな札。"""
 
     def __init__(self, renderer):
-        from view_bar import textured_quad
         self.metric = None
         self._key = self._corners = None
         self.size = (0, 0)
@@ -389,7 +373,6 @@ class MetricHud:
 
     def place(self, visible: bool, ratio: float, avoid=None, view_h: int = 0):
         """avoid は下の表示バーの四角 (論理ピクセル、左上が 0)。横に重なるならその上に出す。"""
-        from view_bar import image_to_vtk
         if not visible or self.metric is None:
             self.actor.VisibilityOff()
             return
@@ -721,12 +704,12 @@ class MoveGizmo:
         m = ren.GetActiveCamera().GetCompositeProjectionTransformMatrix(
             ren.GetTiledAspectRatio(), -1, 1)
         w, h = self.render_window.GetSize()
-        return _matrix(m), (float(w), float(h)), tuple(ren.GetViewport())
+        return vtk_matrix(m), (float(w), float(h)), tuple(ren.GetViewport())
 
     def _projector(self):
         """3D の点 (N x 3) を表示座標 (N x 2) に写す関数 (元の 3D ビューのいまのカメラ)。"""
         mat, size, viewport = self._view_matrix()
-        return lambda points: _project(mat, size, viewport, points)
+        return lambda points: project_points(mat, size, viewport, points)
 
     def _ray(self, x: float, y: float):
         """表示座標の点を通る視線 (起点, 向き)。
@@ -1089,18 +1072,6 @@ class MoveGizmo:
     def _render_if_alive(self):
         if self._observers:
             self.viewer.render()
-
-
-def view_menu(window) -> QtWidgets.QMenu:
-    """メニューバーの直下の「表示」(無ければ作る)。
-
-    入れ子のメニューまで findChildren で探すと、作り直して消えたメニューの古い包みを拾い、
-    macOS で落ちることがある。
-    """
-    bar = window.menuBar()
-    menu = next((a.menu() for a in bar.actions()
-                 if a.menu() is not None and a.text().replace("&", "") == "表示"), None)
-    return menu if menu is not None else bar.addMenu("表示")
 
 
 def install_toggle_action(window, gizmo: MoveGizmo) -> QtWidgets.QAction:

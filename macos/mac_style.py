@@ -10,9 +10,11 @@ import hashlib
 import logging
 import os
 import re
-import shutil
 import sys
+import tempfile
+import time
 import types
+from contextlib import suppress
 from pathlib import Path
 
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -302,31 +304,67 @@ def icon_key() -> str:
                         .encode()).hexdigest()[:12]
 
 
+def _clean_icons(folder, stamp, pngs):
+    """古い印と、前の版が鍵ごとに作った絵だけを消す。"""
+    for old in folder.iterdir():
+        with suppress(FileNotFoundError, PermissionError):  # 別の起動が削除中でも進める
+            if old.name != stamp and re.fullmatch(r"\.icons-[0-9a-f]{12}", old.name):
+                if old.is_file():
+                    old.unlink()
+            elif (re.fullmatch(r"[0-9a-f]{12}", old.name)
+                  and not old.is_symlink() and not old.is_junction()
+                  and (old / ".done").is_file()):
+                for path in old.iterdir():
+                    if (path.name in pngs or path.name == ".done") and path.is_file():
+                        path.unlink(missing_ok=True)
+                with suppress(OSError):             # ほかの物が残っていればそのまま
+                    old.rmdir()
+
+
+def _publish_icon(path, image=None):
+    """同時に起動しても書きかけを見せない。印は空のファイル。"""
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        temp = Path(tmp.name)
+    try:
+        if image is not None and not image.save(str(temp), "PNG"):
+            raise OSError(f"{path} を書けません")
+        for attempt in range(3):
+            try:
+                os.replace(temp, path)
+                break
+            except PermissionError:                 # Windows は同時に置き換えると一時的に拒む
+                if attempt == 2:
+                    raise
+                time.sleep(0.01)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def write_icons(folder: Path) -> dict[str, str] | None:
     """印の画像 (Retina 用の @2x も) を folder に書き、名前 -> パスを返す。書けなければ None。
 
     前の起動と同じ絵が揃っていれば書かない (起動のたびに書くと遅い)。
     """
     folder, stamp = Path(folder), f".icons-{icon_key()}"
-    files = {f"{name}{suffix}.png" for name in ICONS for suffix in ("", "@2x")} | {stamp}
-    try:
+    pngs = {f"{name}{suffix}.png" for name in ICONS for suffix in ("", "@2x")}
+
+    def ready():
         try:
-            have = {entry.name for entry in os.scandir(folder)}     # 1 回で全部を確かめる
+            have = {e.name for e in os.scandir(folder) if e.is_file(follow_symlinks=False)}
         except FileNotFoundError:
-            have = set()
-        if not have >= files:
+            return False
+        return stamp in have and have >= pngs
+
+    try:
+        if not ready():
             folder.mkdir(parents=True, exist_ok=True)
-            for old in folder.iterdir():        # 前の絵の印と、前の版が鍵ごとに作ったフォルダ
-                if old.name.startswith(".icons-"):
-                    old.unlink()
-                elif old.is_dir() and re.fullmatch(r"[0-9a-f]{12}", old.name):
-                    shutil.rmtree(old, ignore_errors=True)
-            for name, (shape, color) in ICONS.items():
-                for scale, suffix in ((1, ""), (2, "@2x")):
-                    path = folder / f"{name}{suffix}.png"
-                    if not _draw_icon(shape, color, scale).save(str(path), "PNG"):
-                        raise OSError(f"{path} を書けません")
-            (folder / stamp).touch()
+            _clean_icons(folder, stamp, pngs)
+            if not ready():                         # 先に揃ったら描き直さない
+                for name, (shape, color) in ICONS.items():
+                    for scale, suffix in ((1, ""), (2, "@2x")):
+                        path = folder / f"{name}{suffix}.png"
+                        _publish_icon(path, _draw_icon(shape, color, scale))
+                _publish_icon(folder / stamp)
     except OSError as exc:
         log.warning("チェックボックスなどの印を用意できませんでした: %s", exc)
         return None

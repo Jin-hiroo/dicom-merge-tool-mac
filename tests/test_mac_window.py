@@ -1,38 +1,11 @@
 """mac_window.py: ツールバーの折り返しと、ウィンドウを画面に収める処理。"""
 import os
-import sys
-import tempfile
-from pathlib import Path
 
 import pytest
+from PyQt5 import QtCore, QtWidgets
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "macos"))
-
-# 画面の無い Linux では offscreen で動かす (macOS ではそのまま)
-if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
-        and not os.environ.get("QT_QPA_PLATFORM"):
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-
-import launcher  # noqa: E402
-
-# 他のテストが先に済ませていれば (同じプロセスで 1 回しかできない) そのまま使う
-if "app.core.session" not in sys.modules:
-    launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
-os.environ["HEAD3DV1_NO_RESTORE"] = "1"
-os.environ["HEAD3DV1_SETTINGS_SCOPE"] = "test-mac-window"
-
-from PyQt5 import QtCore, QtWidgets  # noqa: E402
-
-import mac_window  # noqa: E402
-from mac_window import FlowLayout, fit_to_screen  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    yield app
-    QtCore.QSettings("head3Dv1", "test-mac-window").clear()
+import mac_window
+from mac_window import FlowLayout, fit_to_screen
 
 
 def _buttons(n, width=100):

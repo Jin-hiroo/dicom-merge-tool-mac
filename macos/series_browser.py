@@ -1,41 +1,8 @@
-"""シリーズ一覧を Fusion 360 の「ブラウザ」のような木にする (元コードの一覧はそのまま使う)。
+"""シリーズ一覧を Fusion 360 の「ブラウザ」のような木にする (元コードの一覧は隠すだけ)。
 
-元コードの一覧 (SeriesPanel.list, QListWidget) は読み込んだ順に平らに並ぶだけで、
-結合結果がどのシリーズから作られたかは分からなかった。元コードは結合の元を
-どこにも記録していない (結合結果の meta には継ぎ目や重なりの数値と source_count
-だけが入る)。そこで次のようにする。
-
-- 結合の元の記録
-  結合が終わったとき (MainWindow._on_merge_done) に、その時点の Fixed / Moving を
-  結合結果の ``entry.meta["mac_sources"]`` に書く。各行には消えない目印
-  ``entry.meta["mac_uid"]`` を付けて、それで元を指す。元コードのセッション保存は
-  meta を JSON にしてそのまま保存・復元するので (自動保存も明示保存も)、記録は
-  再起動やセッション復元のあとも残る。
-- 木の表示
-  見えている一覧を、元コードの QListWidget の代わりに QTreeWidget (BrowserTree)
-  にする。元コードの QListWidget は隠すだけで消さない。元コードは行番号
-  (list.currentRow()) で選択・役割・削除を扱うので、木の各項目は元コードの行番号を
-  持ち、木で選んだら元コードの一覧の同じ行を選ぶ (逆も同じ)。行と項目は 1 対 1。
-  QListWidget のまま字下げだけで木に見せる案は採らなかった。元コードは結合結果を
-  一覧の末尾に足すので、元シリーズ (上) と結合結果 (下) の順が木の順 (親が上) と
-  逆になり、QListView は行の順を入れ替えて描けないため。
-  サムネイル表示は今までどおり元コードの QListWidget (カード) を使う。
-- 一覧から消した元シリーズは、結合結果の下に灰色の「削除済み」の項目として出す
-  (選べない。元コードの行には対応しない)。同じシリーズを 2 回結合に使ったときは、
-  最初の結合結果の下に置き、2 つめでは灰色の参照の項目にする。
-- 各行の目のアイコンで 3D の表示を切り替える。元コードの表示切替は
-  ツールバーのチェックボックス (show_fixed / show_moving) なので、目はその
-  チェックの状態を描き、押すとそのチェックを切り替える (元コードのシグナルの
-  流れのまま)。プレビューでは、表示中の 1 件の目でプレビューの面を隠す / 出す
-  (元コードの viewer3d.set_visible を通す。別のシリーズを選ぶと元コードが
-  新しい面を出すので、目もまた開く)。役割の無い行は 3D に出ないので、目は薄く
-  描いて押せない。
-- 色見本を押すと表示色のメニューを出す (元コードの「表示色…」ボタンと同じ
-  候補・その他の色・既定に戻す)。選んだ色は元コードと同じく entry.color に入れ、
-  color_changed を出すので、3D の面の色もメッシュを作り直さずに変わる。
-- 2 行目にボクセルの大きさとメモリを薄い字で出し、詳しい値はツールチップに出す。
-  そのため一覧の下の情報欄 (SeriesPanel.detail) は隠す。
-- 畳んだ結合結果は QSettings に覚えておく (行の目印 mac_uid で)。
+結合の元は結果の meta["mac_sources"]、各行の目印は meta["mac_uid"] に書く (セッションに残る)。
+木の項目は元コードの行番号を持ち、選択は両方で同期する。消えた元や 2 回使われた元は灰色で出す。
+目で 3D の表示を切り替え、色見本で表示色を選ぶ。畳んだ結果は QSettings に覚える。
 """
 from __future__ import annotations
 
@@ -44,6 +11,10 @@ import uuid
 from dataclasses import dataclass, field
 
 from PyQt5 import QtCore, QtGui, QtWidgets
+
+from series_view import (BADGES, HOVER_BG, SELECTION, TEXT, TEXT_FAINT, TEXT_MUTED, WHITE,
+                         _badge, _badge_width, _draw_lines, _rounded, _small_font, entry_status,
+                         wrap_text)
 
 log = logging.getLogger("head3Dv1")
 
@@ -67,13 +38,8 @@ MAX_DEPTH = 32          # これより深い結合の連なりは根に出す (�
 MAX_VISUAL_DEPTH = 6    # 字下げはここまで (狭い一覧で名前や目がはみ出さないように)
 MAX_REMEMBERED = 500    # 畳んだ状態を覚える数の上限
 
-# 色 (mac_style / series_view と同じ)
-TEXT = QtGui.QColor("#d6dbe5")
-TEXT_MUTED = QtGui.QColor("#8b93a3")
-TEXT_FAINT = QtGui.QColor("#6b7383")
 TEXT_GHOST = QtGui.QColor("#555c6a")
-HOVER_BG = QtGui.QColor("#242832")
-SELECTION = QtGui.QColor("#2f5d8a")
+BACKGROUND = QtGui.QColor("#15181d")     # TREE_QSS の地
 GUIDE = QtGui.QColor("#2c313b")
 
 EYE_ON, EYE_OFF, EYE_NONE = "on", "off", "none"
@@ -103,8 +69,7 @@ def entry_uid(entry) -> str:
         return f"obj-{id(entry)}"
     uid = meta.get(UID_KEY)
     if not isinstance(uid, str) or not uid:
-        uid = uuid.uuid4().hex
-        meta[UID_KEY] = uid
+        uid = meta[UID_KEY] = uuid.uuid4().hex
     return uid
 
 
@@ -113,11 +78,9 @@ def assign_uids(entries) -> list:
     seen, uids = set(), []
     for entry in entries:
         uid = entry_uid(entry)
-        if uid in seen:
-            meta = _meta(entry)
-            if meta is not None:
-                meta.pop(UID_KEY, None)
-                uid = entry_uid(entry)
+        if uid in seen and _meta(entry) is not None:
+            del entry.meta[UID_KEY]
+            uid = entry_uid(entry)
         seen.add(uid)
         uids.append(uid)
     return uids
@@ -125,15 +88,11 @@ def assign_uids(entries) -> list:
 
 def sources_of(entry) -> list:
     """記録された結合の元 [{"uid", "title"}, …]。壊れた記録は飛ばす。"""
-    meta = _meta(entry)
-    raw = meta.get(SOURCES_KEY) if meta is not None else None
+    raw = (_meta(entry) or {}).get(SOURCES_KEY)
     if not isinstance(raw, list):
         return []
-    out = []
-    for item in raw:
-        if isinstance(item, dict) and isinstance(item.get("uid"), str) and item["uid"]:
-            out.append({"uid": item["uid"], "title": str(item.get("title") or "")})
-    return out
+    return [{"uid": item["uid"], "title": str(item.get("title") or "")} for item in raw
+            if isinstance(item, dict) and isinstance(item.get("uid"), str) and item["uid"]]
 
 
 def record_sources(result, sources) -> bool:
@@ -141,15 +100,11 @@ def record_sources(result, sources) -> bool:
     meta = _meta(result)
     if meta is None:
         return False
-    rec = []
-    for src in sources:
-        if src is None or src is result:
-            continue
-        rec.append({"uid": entry_uid(src), "title": str(getattr(src, "title", ""))})
-    if not rec:
-        return False
-    meta[SOURCES_KEY] = rec
-    return True
+    rec = [{"uid": entry_uid(src), "title": str(getattr(src, "title", ""))}
+           for src in sources if src is not None and src is not result]
+    if rec:
+        meta[SOURCES_KEY] = rec
+    return bool(rec)
 
 
 @dataclass
@@ -166,11 +121,9 @@ class Node:
 def build_tree(entries) -> list:
     """一覧の行から木を作り、根の項目のリストを返す。
 
-    - 結合結果の下に、記録された元を記録の順 (Fixed, Moving) に置く
-    - 1 つの行は 1 か所にしか置かない。2 つ以上の結合結果が同じ元を持つときは、
-      一覧で先にある結合結果の下に置き、ほかでは灰色の参照 (GHOST_ELSEWHERE) にする
-    - 一覧に無い元は灰色の「削除済み」(GHOST_REMOVED) にする
-    - 根は元コードの一覧の順に並べる
+    結合結果の下に記録された元を記録の順に置く。1 つの行は 1 か所にだけ置き (一覧で先の
+    結合結果の下)、ほかでは GHOST_ELSEWHERE、一覧に無い元は GHOST_REMOVED にする。
+    根は元コードの一覧の順に並べる。
     """
     uids = assign_uids(entries)
     row_of = {uid: row for row, uid in enumerate(uids)}
@@ -197,8 +150,8 @@ def build_tree(entries) -> list:
                 parent[r] = row
                 kids.setdefault(row, []).append(("row", r, src))
 
-    # 深すぎる行は親から外して根に出し、親の下には灰色の参照を残す。
-    # parent は is_ancestor で輪にならないので、根からたどれば全部の行に届く
+    # 深すぎる行は親から外して根に出し、親の下には灰色の参照を残す
+    # (parent は is_ancestor で輪にならないので、根からたどれば全部の行に届く)
     queue = [(row, 0) for row in range(len(entries)) if row not in parent]
     while queue:
         row, depth = queue.pop()
@@ -220,12 +173,12 @@ def build_tree(entries) -> list:
         for kind, value, src in kids.get(row, []):
             if kind == "row":
                 node.children.append(make(value, depth + 1, path | {row}))
-            else:
-                title = src["title"]
-                if value == GHOST_ELSEWHERE and src["uid"] in row_of:
-                    title = str(getattr(entries[row_of[src["uid"]]], "title", title))
-                node.children.append(Node(uid=src["uid"], title=title, ghost=value,
-                                          depth=depth + 1))
+                continue
+            title = src["title"]
+            if value == GHOST_ELSEWHERE and src["uid"] in row_of:
+                title = str(getattr(entries[row_of[src["uid"]]], "title", title))
+            node.children.append(Node(uid=src["uid"], title=title, ghost=value,
+                                      depth=depth + 1))
         return node
 
     return [make(row, 0, frozenset()) for row in range(len(entries)) if row not in parent]
@@ -241,10 +194,9 @@ def iter_nodes(nodes):
 # 描き方の部品
 # ---------------------------------------------------------------------------
 def row_geometry(rect: QtCore.QRect, depth: int) -> dict:
-    """行の中の矢印・目・色見本の位置。描くときもクリックを判定するときも使う。
+    """行の中の矢印・目・色見本の位置 (描くときもクリックを判定するときも使う)。
 
-    swatch_hit は色見本を押せる範囲 (結合結果の 2 枚目も含め、小さな四角より
-    少し広く取る。左は目の右端の次から、右は名前の手前まで)。
+    swatch_hit は色見本を押せる範囲 (目の右端の次から名前の手前まで)。
     """
     left = rect.left() + 4 + min(depth, MAX_VISUAL_DEPTH) * INDENT
     top = rect.top()
@@ -256,20 +208,25 @@ def row_geometry(rect: QtCore.QRect, depth: int) -> dict:
             "text_left": swatch.right() + 8}
 
 
+def _pt(c, x, y):
+    return c + QtCore.QPointF(x, y)
+
+
 def draw_chevron(p: QtGui.QPainter, rect: QtCore.QRect, expanded: bool, color):
     c = QtCore.QPointF(rect.center()) + QtCore.QPointF(0.5, 0.5)
-    pen = QtGui.QPen(color, 1.6, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap,
-                     QtCore.Qt.RoundJoin)
-    p.setPen(pen)
+    p.setPen(QtGui.QPen(color, 1.6, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap,
+                        QtCore.Qt.RoundJoin))
     p.setBrush(QtCore.Qt.NoBrush)
     s = 3.2
-    if expanded:
-        pts = [c + QtCore.QPointF(-s, -s / 2), c + QtCore.QPointF(0, s / 2),
-               c + QtCore.QPointF(s, -s / 2)]
-    else:
-        pts = [c + QtCore.QPointF(-s / 2, -s), c + QtCore.QPointF(s / 2, 0),
-               c + QtCore.QPointF(-s / 2, s)]
-    p.drawPolyline(QtGui.QPolygonF(pts))
+    pts = ([(-s, -s / 2), (0, s / 2), (s, -s / 2)] if expanded else
+           [(-s / 2, -s), (s / 2, 0), (-s / 2, s)])
+    p.drawPolyline(QtGui.QPolygonF([_pt(c, x, y) for x, y in pts]))
+
+
+def _hover_box(p, rect):
+    p.setPen(QtCore.Qt.NoPen)
+    p.setBrush(HOVER_BG.lighter(130))
+    p.drawRoundedRect(QtCore.QRectF(rect).adjusted(1, 1, -1, -1), 4, 4)
 
 
 def draw_eye(p: QtGui.QPainter, rect: QtCore.QRect, state: str, color, hover=False):
@@ -281,14 +238,12 @@ def draw_eye(p: QtGui.QPainter, rect: QtCore.QRect, state: str, color, hover=Fal
         p.drawEllipse(c, 1.3, 1.3)
         return
     if hover:
-        p.setPen(QtCore.Qt.NoPen)
-        p.setBrush(HOVER_BG.lighter(130))
-        p.drawRoundedRect(QtCore.QRectF(rect).adjusted(1, 1, -1, -1), 4, 4)
+        _hover_box(p, rect)
     w, h = 6.5, 3.6
     path = QtGui.QPainterPath()
-    path.moveTo(c + QtCore.QPointF(-w, 0))
-    path.quadTo(c + QtCore.QPointF(0, -2 * h), c + QtCore.QPointF(w, 0))
-    path.quadTo(c + QtCore.QPointF(0, 2 * h), c + QtCore.QPointF(-w, 0))
+    path.moveTo(_pt(c, -w, 0))
+    path.quadTo(_pt(c, 0, -2 * h), _pt(c, w, 0))
+    path.quadTo(_pt(c, 0, 2 * h), _pt(c, -w, 0))
     p.setPen(QtGui.QPen(color, 1.3))
     p.setBrush(QtCore.Qt.NoBrush)
     p.drawPath(path)
@@ -298,24 +253,21 @@ def draw_eye(p: QtGui.QPainter, rect: QtCore.QRect, state: str, color, hover=Fal
         p.drawEllipse(c, 1.9, 1.9)
     else:
         p.setPen(QtGui.QPen(color, 1.3, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
-        p.drawLine(c + QtCore.QPointF(-w + 1, h + 1), c + QtCore.QPointF(w - 1, -h - 1))
+        p.drawLine(_pt(c, -w + 1, h + 1), _pt(c, w - 1, -h - 1))
 
 
 def draw_swatch(p: QtGui.QPainter, rect: QtCore.QRect, color: QtGui.QColor,
                 filled: bool, merged: bool):
     """色見本。結合結果は 2 枚重ねの形にする。"""
-    def square(r, fill):
-        p.setPen(QtCore.Qt.NoPen if fill else QtGui.QPen(color, 1.4))
-        p.setBrush(color if fill else QtCore.Qt.NoBrush)
-        rr = QtCore.QRectF(r) if fill else QtCore.QRectF(r).adjusted(0.7, 0.7, -0.7, -0.7)
-        p.drawRoundedRect(rr, 2.5, 2.5)
-
     if merged:
-        back = QtCore.QRect(rect.left() + 3, rect.top() - 3, rect.width(), rect.height())
+        back = QtCore.QRectF(rect.left() + 3, rect.top() - 3, rect.width(), rect.height())
         p.setPen(QtGui.QPen(color.darker(140) if filled else color, 1.2))
         p.setBrush(QtCore.Qt.NoBrush)
-        p.drawRoundedRect(QtCore.QRectF(back).adjusted(0.6, 0.6, -0.6, -0.6), 2.5, 2.5)
-    square(rect, filled)
+        p.drawRoundedRect(back.adjusted(0.6, 0.6, -0.6, -0.6), 2.5, 2.5)
+    p.setPen(QtCore.Qt.NoPen if filled else QtGui.QPen(color, 1.4))
+    p.setBrush(color if filled else QtCore.Qt.NoBrush)
+    rr = QtCore.QRectF(rect) if filled else QtCore.QRectF(rect).adjusted(0.7, 0.7, -0.7, -0.7)
+    p.drawRoundedRect(rr, 2.5, 2.5)
 
 
 # ---------------------------------------------------------------------------
@@ -325,6 +277,8 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
     def __init__(self, tree: "BrowserTree"):
         super().__init__(tree)
         self.tree = tree
+        self._layouts: dict = {}    # 値 -> 配置 (行の高さを測るたびに折り返すと重い)
+        self._pixmaps: dict = {}    # 見た目 -> 行の絵
 
     def sizeHint(self, option, index):                     # noqa: N802
         width = self.tree.viewport().width() or 220
@@ -337,55 +291,93 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
         return QtCore.QSize(width, self.layout(entry, node, QtCore.QRect(0, 0, width, 0))
                             ["height"])
 
-    # 名前・札・2 行目の配置 (sizeHint と paint で同じものを使う)
     def layout(self, entry, node, rect) -> dict:
-        from series_view import (BADGES, _badge_width, _small_font, entry_status,
-                                 wrap_text)
+        """名前・札・2 行目の配置 (sizeHint と paint で同じものを使う)。"""
+        geo = row_geometry(rect, node.depth)
         loaded = getattr(entry, "volume", None) is not None
+        role = getattr(entry, "role", "")
+        key = (str(entry.title), entry_status(entry), loaded, role if role in BADGES else "",
+               self.tree.is_previewed(entry), self.tree.font().key(), geo["text_left"],
+               rect.right())
+        lay = self._layouts.get(key)
+        if lay is None:
+            if len(self._layouts) > 2048:
+                self._layouts.clear()
+            lay = self._layouts[key] = self._measure(*key[:5], key[6], key[7])
+        return dict(lay, geo=geo, key=key)
+
+    def _measure(self, title, status, loaded, role, previewed, left, rect_right) -> dict:
         base = QtGui.QFont(self.tree.font())
         title_font = QtGui.QFont(base)
         title_font.setWeight(QtGui.QFont.DemiBold if loaded else QtGui.QFont.Normal)
         small = _small_font(base)
-        geo = row_geometry(rect, node.depth)
-        inner_right = rect.right() - 6
-        right = inner_right
+        inner_right = right = rect_right - 6
         badges = []
-        texts = [BADGES[entry.role]] if getattr(entry, "role", "") in BADGES else []
-        if self.tree.is_previewed(entry):
-            texts.append(BADGES["preview"])
-        for text in texts:
+        for text in ([BADGES[role]] if role else []) + ([BADGES["preview"]] if previewed else []):
             right -= _badge_width(text, small)
             badges.append((text, right))
             right -= 6
-        left = geo["text_left"]
-        title_lines = wrap_text(str(entry.title), title_font, right - left)
-        status_lines = wrap_text(entry_status(entry), small, inner_right - left)
-        title_h = max(len(title_lines) * QtGui.QFontMetrics(title_font).lineSpacing(), 18)
+        title_lines = wrap_text(title, title_font, right - left)
+        status_lines = wrap_text(status, small, inner_right - left)
+        step = QtGui.QFontMetrics(title_font).lineSpacing()
+        title_h = max(len(title_lines) * step, 18)
         status_h = len(status_lines) * QtGui.QFontMetrics(small).lineSpacing()
-        height = max(ROW_HEIGHT, 1 + 4 + title_h + 1 + status_h + 5 + 1)
-        return {"geo": geo, "title_font": title_font, "small": small, "badges": badges,
+        return {"title_font": title_font, "small": small, "badges": badges,
                 "title_lines": title_lines, "status_lines": status_lines,
                 "title_width": right - left, "status_width": inner_right - left,
-                "title_height": title_h, "height": height}
+                "title_height": title_h, "title_step": step,
+                "height": max(ROW_HEIGHT, 1 + 4 + title_h + 1 + status_h + 5 + 1)}
 
     def paint(self, painter, option, index):
         node = index.data(NODE_ROLE)
         if node is None:
             return super().paint(painter, option, index)
-        painter.save()
-        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        # 行ごとの絵を覚えておき、見た目が同じならそのまま貼る (描くたびに全部描くと重い)
         rect = option.rect
-        selected = bool(option.state & QtWidgets.QStyle.State_Selected)
-        hover = bool(option.state & QtWidgets.QStyle.State_MouseOver)
-        item = self.tree.itemFromIndex(index)
-        self._paint_guides(painter, rect, node)
-        if node.row is None:
-            self._paint_ghost(painter, rect, node)
+        local = QtCore.QRect(0, 0, rect.width(), rect.height())
+        dpr = painter.device().devicePixelRatioF()
+        tree = self.tree
+        entry = None if node.row is None else tree.panel.entry(node.row)
+        if entry is not None:
+            item = tree.itemFromIndex(index)
+            state, toggle, _tip = tree.eye_state(entry)
+            lay = self.layout(entry, node, local)
+            flags = (bool(option.state & QtWidgets.QStyle.State_Selected),
+                     bool(option.state & QtWidgets.QStyle.State_MouseOver),
+                     bool(item is not None and item.childCount()),
+                     bool(item is not None and item.isExpanded()), state,
+                     toggle is not None and tree.hover_part == ("eye", node.row),
+                     tree.hover_part == ("swatch", node.row), tuple(tree.color(entry)),
+                     bool(getattr(entry, "merged", False)))
+            key = (lay["key"], flags)
         else:
-            entry = self.tree.panel.entry(node.row)
-            if entry is not None:
-                self._paint_entry(painter, rect, node, entry, item, selected, hover)
-        painter.restore()
+            key = (node.row, node.title, node.ghost, tree.font().key())
+        key += (node.depth, local.width(), local.height(), dpr)
+        pixmap = self._pixmaps.get(key)
+        if pixmap is None:
+            if len(self._pixmaps) > 160:
+                self._pixmaps.clear()
+            pixmap = QtGui.QPixmap(QtCore.QSize(round(local.width() * dpr),
+                                                round(local.height() * dpr)))
+            pixmap.setDevicePixelRatio(dpr)
+            pixmap.fill(BACKGROUND)
+            p = QtGui.QPainter(pixmap)
+            p.setRenderHint(QtGui.QPainter.Antialiasing)
+            self._paint_guides(p, local, node)
+            if node.row is None:
+                self._paint_ghost(p, local, node)
+            elif entry is not None:
+                self._paint_entry(p, local, node, entry, lay, *flags)
+            p.end()
+            self._pixmaps[key] = pixmap
+        painter.drawPixmap(rect.topLeft(), pixmap)
+        if node.depth > 0:          # 縦線が上の行へ半ピクセルはみ出す分 (元の描き方と同じ色)
+            painter.save()
+            painter.setRenderHint(QtGui.QPainter.Antialiasing)
+            painter.translate(rect.topLeft())
+            painter.setClipRect(QtCore.QRect(0, -1, local.width(), 1), QtCore.Qt.IntersectClip)
+            self._paint_guides(painter, local, node)
+            painter.restore()
 
     def _paint_guides(self, p, rect, node):
         """親子をつなぐ細い縦線 (字下げの段ごと)。"""
@@ -396,50 +388,36 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
             x = rect.left() + 4 + d * INDENT + CHEVRON_W // 2
             p.drawLine(x, rect.top(), x, rect.bottom())
 
-    def _paint_entry(self, p, rect, node, entry, item, selected, hover):
-        from series_view import _badge, _draw_lines
-        lay = self.layout(entry, node, rect)
+    def _paint_entry(self, p, rect, node, entry, lay, selected, hover, has_children, expanded,
+                     state, eye_hover, swatch_hover, color, merged):
         geo = lay["geo"]
-        body = QtCore.QRect(geo["chevron"].left() - 2, rect.top() + 1,
-                            rect.right() - geo["chevron"].left(), rect.height() - 2)
-        if selected:
-            _rounded(p, body, 5, SELECTION)
-        elif hover:
-            _rounded(p, body, 5, HOVER_BG)
-
-        if item is not None and item.childCount():
-            draw_chevron(p, geo["chevron"], item.isExpanded(),
-                         QtGui.QColor("#ffffff") if selected else TEXT_MUTED)
-
-        state, toggle, _tip = self.tree.eye_state(entry)
-        eye_hover = (toggle is not None and self.tree.hover_part == ("eye", node.row))
-        eye_color = (QtGui.QColor("#ffffff") if selected and state == EYE_ON
+        if selected or hover:
+            _rounded(p, QtCore.QRect(geo["chevron"].left() - 2, rect.top() + 1,
+                                     rect.right() - geo["chevron"].left(), rect.height() - 2),
+                     5, SELECTION if selected else HOVER_BG)
+        if has_children:
+            draw_chevron(p, geo["chevron"], expanded, WHITE if selected else TEXT_MUTED)
+        eye_color = (WHITE if selected and state == EYE_ON
                      else TEXT if state == EYE_ON else TEXT_FAINT)
         draw_eye(p, geo["eye"], state, eye_color, hover=eye_hover)
-
         loaded = getattr(entry, "volume", None) is not None
-        if self.tree.hover_part == ("swatch", node.row):
-            p.setPen(QtCore.Qt.NoPen)
-            p.setBrush(HOVER_BG.lighter(130))
-            p.drawRoundedRect(QtCore.QRectF(geo["swatch_hit"]).adjusted(1, 1, -1, -1), 4, 4)
-        color = QtGui.QColor.fromRgbF(*self.tree.color(entry))
-        draw_swatch(p, geo["swatch"], color, loaded, bool(getattr(entry, "merged", False)))
-
+        if swatch_hover:
+            _hover_box(p, geo["swatch_hit"])
+        draw_swatch(p, geo["swatch"], QtGui.QColor.fromRgbF(*color), loaded, merged)
         for text, x in lay["badges"]:
             _badge(p, text, x, rect.top() + 6, lay["small"])
 
         left = geo["text_left"]
-        p.setPen(QtGui.QColor("#ffffff") if selected else (TEXT if loaded else TEXT_MUTED))
-        step = QtGui.QFontMetrics(lay["title_font"]).lineSpacing()
-        top = rect.top() + 5 + max(0, (18 - step) // 2) if len(lay["title_lines"]) == 1 \
-            else rect.top() + 5
+        p.setPen(WHITE if selected else (TEXT if loaded else TEXT_MUTED))
+        top = rect.top() + 5
+        if len(lay["title_lines"]) == 1:
+            top += max(0, (18 - lay["title_step"]) // 2)
         _draw_lines(p, lay["title_lines"], lay["title_font"], left, top, lay["title_width"])
         p.setPen(QtGui.QColor("#cfe0f2") if selected else TEXT_FAINT)
         _draw_lines(p, lay["status_lines"], lay["small"], left,
                     rect.top() + 5 + lay["title_height"] + 1, lay["status_width"])
 
     def _paint_ghost(self, p, rect, node):
-        from series_view import _small_font
         geo = row_geometry(rect, node.depth)
         sw = QtCore.QRect(geo["swatch"].left(), rect.top() + (rect.height() - SWATCH) // 2,
                           SWATCH, SWATCH)
@@ -450,8 +428,7 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
         font.setItalic(True)
         small = _small_font(self.tree.font())
         note = "削除済み" if node.ghost == GHOST_REMOVED else "別の結果の中"
-        fm_note = QtGui.QFontMetrics(small)
-        note_w = fm_note.horizontalAdvance(note)
+        note_w = QtGui.QFontMetrics(small).horizontalAdvance(note)
         right = rect.right() - 8
         left = geo["text_left"]
         name_w = max(right - note_w - 8 - left, 10)
@@ -476,8 +453,7 @@ def color_menu(parent, entry) -> QtWidgets.QMenu:
     from app.ui.series_panel import color_icon
     menu = QtWidgets.QMenu(parent)
     for name, rgb in config.SERIES_COLOR_PRESETS:
-        act = menu.addAction(color_icon(rgb, 14), name)
-        act.setData(tuple(rgb))
+        menu.addAction(color_icon(rgb, 14), name).setData(tuple(rgb))
     menu.addSeparator()
     menu.addAction("その他の色…").setData(COLOR_CUSTOM)
     reset = menu.addAction("既定に戻す")
@@ -487,8 +463,8 @@ def color_menu(parent, entry) -> QtWidgets.QMenu:
 
 
 def apply_color(panel, row: int, color) -> bool:
-    """row の表示色を color (None は既定) にする。元コードの _apply_color と同じ流れ
-    (refresh のあと color_changed を出す。3D の面は元コードがメッシュを作り直さずに塗る)。"""
+    """row の表示色を color (None は既定) にする。元コードの _apply_color と同じく
+    refresh のあと color_changed を出す (3D の面はメッシュを作り直さずに塗られる)。"""
     entry = panel.entry(row)
     if entry is None or entry.color == color:
         return False
@@ -500,21 +476,17 @@ def apply_color(panel, row: int, color) -> bool:
     return True
 
 
-def _rounded(p, rect, radius, fill):
-    p.setPen(QtCore.Qt.NoPen)
-    p.setBrush(fill)
-    p.drawRoundedRect(QtCore.QRectF(rect), radius, radius)
-
-
 class BrowserTree(QtWidgets.QTreeWidget):
-    """元コードの一覧の行を木に並べて見せる。選択は元コードの一覧と同期する。"""
+    """元コードの一覧の行を木に並べて見せる。選択は元コードの一覧と同期する。
+
+    color(entry) と is_previewed(entry) は SeriesView から渡される。
+    """
 
     def __init__(self, panel, settings=None, color_fn=None, is_previewed=None):
         super().__init__()
         self.panel = panel
         self._settings = settings
-        self._color_fn = color_fn
-        self._is_previewed = is_previewed
+        self.color, self.is_previewed = color_fn, is_previewed
         self._syncing = False
         self._items: dict[int, QtWidgets.QTreeWidgetItem] = {}
         self._collapsed = set(self._load_collapsed())
@@ -542,18 +514,6 @@ class BrowserTree(QtWidgets.QTreeWidget):
         self.itemCollapsed.connect(lambda item: self._remember(item, expanded=False))
         panel.list.currentRowChanged.connect(self.follow_row)
 
-    # -- 外から読むもの ---------------------------------------------------------
-    def color(self, entry):
-        if self._color_fn is not None:
-            return self._color_fn(entry)
-        from app.ui.series_panel import color_for_key
-        return color_for_key(entry, self.panel.display_key(entry))
-
-    def is_previewed(self, entry) -> bool:
-        if self._is_previewed is not None:
-            return self._is_previewed(entry)
-        return entry is not None and entry is getattr(self.panel, "_preview_entry", None)
-
     def eye_state(self, entry):
         if self.visibility is None or entry is None:
             return EYE_NONE, None, ""
@@ -571,23 +531,18 @@ class BrowserTree(QtWidgets.QTreeWidget):
         rows = []
         it = QtWidgets.QTreeWidgetItemIterator(self)
         while it.value() is not None:
-            item = it.value()
-            parent, shown = item.parent(), True
-            while parent is not None:
-                if not parent.isExpanded():
-                    shown = False
-                    break
+            item = parent = it.value()
+            while parent.parent() is not None and parent.parent().isExpanded():
                 parent = parent.parent()
             node = item.data(0, NODE_ROLE)
-            if shown and node is not None:
+            if parent.parent() is None and node is not None:
                 rows.append(node.row)
             it += 1
         return rows
 
     # -- 作り直し ----------------------------------------------------------------
     def rebuild(self):
-        entries = list(self.panel.entries)
-        roots = build_tree(entries)
+        roots = build_tree(list(self.panel.entries))
         self._syncing = True
         try:
             scroll = self.verticalScrollBar().value()
@@ -597,8 +552,7 @@ class BrowserTree(QtWidgets.QTreeWidget):
                 self.addTopLevelItem(self._make_item(node))
             for node in iter_nodes(roots):
                 if node.row is not None and node.children:
-                    item = self._items[node.row]
-                    item.setExpanded(node.uid not in self._collapsed)
+                    self._items[node.row].setExpanded(node.uid not in self._collapsed)
             self._select_row(self.panel.list.currentRow())
             self.verticalScrollBar().setValue(scroll)
             current = self.currentItem()
@@ -613,8 +567,8 @@ class BrowserTree(QtWidgets.QTreeWidget):
         item.setData(0, NODE_ROLE, node)
         item.setData(0, ROW_ROLE, -1 if node.row is None else node.row)
         if node.row is None:
-            # 選べないうえ、今の行にもならない (なると一覧の選択と食い違い、
-            # 削除などのボタンが前に選んでいた行に効いてしまう)
+            # 選べないうえ今の行にもならない (なると一覧の選択と食い違い、
+            # 削除などのボタンが前に選んでいた行に効く)
             item.setFlags(QtCore.Qt.NoItemFlags)
         else:
             item.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
@@ -630,7 +584,7 @@ class BrowserTree(QtWidgets.QTreeWidget):
             self.setCurrentItem(None)
             self.clearSelection()
             return
-        # 畳まれた中の行を選んだら開いて見せる。ただし覚えている状態は変えない
+        # 畳まれた中の行を選んだら開いて見せる。覚えている状態は変えない
         # (セッションを開くときなどに元コードが途中の行を一度選ぶため)
         parent = item.parent()
         while parent is not None:
@@ -654,14 +608,13 @@ class BrowserTree(QtWidgets.QTreeWidget):
         if self._syncing or current is None:
             return
         row = current.data(0, ROW_ROLE)
-        if row is None or row < 0:
+        if row is None or row < 0 or row == self.panel.list.currentRow():
             return
-        if row != self.panel.list.currentRow():
-            self._syncing = True
-            try:
-                self.panel.list.setCurrentRow(int(row))
-            finally:
-                self._syncing = False
+        self._syncing = True
+        try:
+            self.panel.list.setCurrentRow(int(row))
+        finally:
+            self._syncing = False
 
     # -- 畳んだ状態 ---------------------------------------------------------------
     def _load_collapsed(self) -> list:
@@ -673,72 +626,58 @@ class BrowserTree(QtWidgets.QTreeWidget):
         return [v for v in (value or []) if isinstance(v, str)]
 
     def _remember(self, item, expanded: bool):
-        if self._syncing:
-            return
         node = item.data(0, NODE_ROLE)
-        if node is None or node.row is None:
+        if self._syncing or node is None or node.row is None:
             return
         if expanded:
             self._collapsed.discard(node.uid)
         else:
             self._collapsed.add(node.uid)
-            # 選んでいる行を畳んで隠したら、畳んだ行を選ぶ (エクスプローラーと同じ)。
-            # 隠れた行に役割や削除のボタンが効くと分かりにくいため
-            current = self.currentItem()
-            ancestor = current.parent() if current is not None else None
+            # 選んでいる行を畳んで隠したら、畳んだ行を選ぶ (隠れた行にボタンが効かないように)
+            ancestor = self.currentItem()
+            ancestor = ancestor.parent() if ancestor is not None else None
             while ancestor is not None and ancestor is not item:
                 ancestor = ancestor.parent()
             if ancestor is item:
                 self.setCurrentItem(item)
-        self._save_collapsed()
-
-    def _save_collapsed(self):
-        if self._settings is None:
-            return
-        # ほかのセッションの行も覚えておく。多くなりすぎたら今の一覧に無いものを捨てる
-        if len(self._collapsed) > MAX_REMEMBERED:
-            self._collapsed &= {entry_uid(e) for e in self.panel.entries}
-        self._settings.setValue(COLLAPSED_KEY, sorted(self._collapsed))
+        if self._settings is not None:
+            # ほかのセッションの行も覚えておく。多すぎたら今の一覧に無いものを捨てる
+            if len(self._collapsed) > MAX_REMEMBERED:
+                self._collapsed &= {entry_uid(e) for e in self.panel.entries}
+            self._settings.setValue(COLLAPSED_KEY, sorted(self._collapsed))
 
     # -- マウス ---------------------------------------------------------------------
     def part_at(self, pos: QtCore.QPoint):
         """pos (viewport 座標) が指す部分: ("chevron" | "eye" | "swatch" | "row", item) か None。"""
         item = self.itemAt(pos)
-        if item is None:
-            return None
-        node = item.data(0, NODE_ROLE)
+        node = item.data(0, NODE_ROLE) if item is not None else None
         if node is None:
             return None
         geo = row_geometry(self.visualItemRect(item), node.depth)
         if item.childCount() and geo["chevron"].adjusted(-2, -4, 0, 4).contains(pos):
             return "chevron", item
-        if node.row is not None and geo["eye"].adjusted(0, -4, 0, 4).contains(pos):
-            return "eye", item
-        if node.row is not None and geo["swatch_hit"].adjusted(0, -4, 0, 4).contains(pos):
-            return "swatch", item
+        for part in ("eye", "swatch_hit"):
+            if node.row is not None and geo[part].adjusted(0, -4, 0, 4).contains(pos):
+                return part.replace("_hit", ""), item
         return "row", item
 
     def _click_part(self, pos) -> bool:
         hit = self.part_at(pos)
-        if hit is None:
+        if hit is None or hit[0] == "row":
             return False
         part, item = hit
+        node = item.data(0, NODE_ROLE)
         if part == "chevron":
             item.setExpanded(not item.isExpanded())
-            return True
-        if part == "eye":
-            node = item.data(0, NODE_ROLE)
-            _state, toggle, _tip = self.eye_state(self.panel.entry(node.row))
+        elif part == "eye":
+            toggle = self.eye_state(self.panel.entry(node.row))[1]
             if toggle is not None:
                 toggle()
                 self.viewport().update()
-            return True                   # 押せない目でも選択は変えない
-        if part == "swatch":
-            node = item.data(0, NODE_ROLE)
+        else:
             rect = row_geometry(self.visualItemRect(item), node.depth)["swatch_hit"]
             self.choose_color(node.row, self.viewport().mapToGlobal(rect.bottomLeft()))
-            return True                   # 色を選んでも選択は変えない
-        return False
+        return True                       # 目や色見本を押しても選択は変えない
 
     # -- 表示色 ---------------------------------------------------------------------
     def choose_color(self, row: int, global_pos: QtCore.QPoint) -> bool:
@@ -762,8 +701,7 @@ class BrowserTree(QtWidgets.QTreeWidget):
             color = (picked.redF(), picked.greenF(), picked.blueF())
         else:
             color = tuple(float(c) for c in data)
-        # 元コードの refresh で木が作り直され、選んでいる行まで戻ってしまうので、
-        # 押した行が見えている位置のままにする
+        # 元コードの refresh で木が作り直されても、押した行が見えている位置のままにする
         scroll = self.verticalScrollBar().value()
         changed = apply_color(self.panel, row, color)
         self.verticalScrollBar().setValue(scroll)
@@ -782,24 +720,20 @@ class BrowserTree(QtWidgets.QTreeWidget):
         super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event):                    # noqa: N802
-        # 矢印や目を素早く 2 回押したときは、2 回目も同じ操作にする
-        if event.button() == QtCore.Qt.LeftButton:
-            hit = self.part_at(event.pos())
-            if hit is not None and hit[0] in ("chevron", "eye"):
+        # 矢印や目を素早く 2 回押したときは 2 回目も同じ操作、色見本は読み込みにしない
+        hit = self.part_at(event.pos()) if event.button() == QtCore.Qt.LeftButton else None
+        if hit is not None and hit[0] != "row":
+            if hit[0] != "swatch":
                 self._click_part(event.pos())
-                event.accept()
-                return
-            if hit is not None and hit[0] == "swatch":      # 読み込みにはしない
-                event.accept()
-                return
+            event.accept()
+            return
         super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event):                           # noqa: N802
         hit = self.part_at(event.pos())
         part = None
         if hit is not None and hit[0] in ("eye", "swatch"):
-            node = hit[1].data(0, NODE_ROLE)
-            part = (hit[0], node.row)
+            part = (hit[0], hit[1].data(0, NODE_ROLE).row)
         if part != self.hover_part:
             self.hover_part = part
             self.viewport().update()
@@ -812,14 +746,14 @@ class BrowserTree(QtWidgets.QTreeWidget):
         super().leaveEvent(event)
 
     def viewportEvent(self, event):                            # noqa: N802
-        if event.type() == QtCore.QEvent.ToolTip:
-            text = self.tooltip_at(event.pos())
-            if text:
-                QtWidgets.QToolTip.showText(event.globalPos(), text, self.viewport())
-            else:
-                QtWidgets.QToolTip.hideText()
-            return True
-        return super().viewportEvent(event)
+        if event.type() != QtCore.QEvent.ToolTip:
+            return super().viewportEvent(event)
+        text = self.tooltip_at(event.pos())
+        if text:
+            QtWidgets.QToolTip.showText(event.globalPos(), text, self.viewport())
+        else:
+            QtWidgets.QToolTip.hideText()
+        return True
 
     def tooltip_at(self, pos) -> str:
         hit = self.part_at(pos)
@@ -828,18 +762,15 @@ class BrowserTree(QtWidgets.QTreeWidget):
         part, item = hit
         node = item.data(0, NODE_ROLE)
         if node.row is None:
-            if node.ghost == GHOST_REMOVED:
-                return f"{node.title}\nこの結合に使ったシリーズ (一覧からは削除済み)"
-            return f"{node.title}\nこの結合に使ったシリーズ (別の結合結果の下にある)"
+            where = "一覧からは削除済み" if node.ghost == GHOST_REMOVED else "別の結合結果の下にある"
+            return f"{node.title}\nこの結合に使ったシリーズ ({where})"
         entry = self.panel.entry(node.row)
         if entry is None:
             return ""
         if part == "eye":
             return self.eye_state(entry)[2]
-        if part == "swatch":
-            return "表示色を変える"
-        if part == "chevron":
-            return "結合に使ったシリーズを表示 / 畳む"
+        if part != "row":
+            return "表示色を変える" if part == "swatch" else "結合に使ったシリーズを表示 / 畳む"
         detail = entry.detail() if hasattr(entry, "detail") else ""
         text = f"{entry.title}\n{detail}" if detail else str(entry.title)
         if getattr(entry, "volume", None) is None and getattr(entry, "info", None) is not None:
@@ -871,25 +802,27 @@ def track_preview_surface(window, on_change=None):
         return False
     window._mac_preview_shown = None
 
+    def changed():
+        if on_change is not None:
+            on_change()
+
     def wrapped_set(role, *args, **kwargs):
         result = set_surface(role, *args, **kwargs)
         if role == PREVIEW_KEY:
-            window._mac_preview_shown = getattr(window, "_preview_entry", None)
             has = getattr(viewer, "has", None)
-            if callable(has) and not has(PREVIEW_KEY):    # 空の面は置かれない
-                window._mac_preview_shown = None
+            # 空の面は置かれない
+            window._mac_preview_shown = (None if callable(has) and not has(PREVIEW_KEY)
+                                         else getattr(window, "_preview_entry", None))
             if callable(set_visible):
                 window._mac_preview_visible = True       # 新しい面は見えている
-            if on_change is not None:
-                on_change()
+            changed()
         return result
 
     def wrapped_remove(role, *args, **kwargs):
         result = remove_surface(role, *args, **kwargs)
         if role == PREVIEW_KEY:
             window._mac_preview_shown = None
-            if on_change is not None:
-                on_change()
+            changed()
         return result
 
     # clear() は self.remove_surface を引くので、インスタンスに置けばそれも通る
@@ -897,16 +830,14 @@ def track_preview_surface(window, on_change=None):
     viewer.remove_surface = wrapped_remove
 
     if callable(set_visible):
-        # プレビューの面が見えているか (元コードはモードの切替と面を作り終えたときに
-        # 出し入れする。目で隠したときもここを通す)
+        # プレビューの面が見えているか (元コードはモードの切替と面を作り終えたときに出し入れする)
         window._mac_preview_visible = True
 
         def wrapped_visible(role, visible, *args, **kwargs):
             result = set_visible(role, visible, *args, **kwargs)
             if role == PREVIEW_KEY:
                 window._mac_preview_visible = bool(visible)
-                if on_change is not None:
-                    on_change()
+                changed()
             return result
 
         viewer.set_visible = wrapped_visible
@@ -916,10 +847,8 @@ def track_preview_surface(window, on_change=None):
 def follow_preview_color(window, panel) -> bool:
     """表示色が変わったら、プレビューの面を実際に置かれているシリーズの色で塗り直す。
 
-    元コードの on_series_color_changed は _preview_entry の色で塗るが、面を作るのを
-    中断すると _preview_entry は前の面とは別のシリーズを指す (track_preview_surface)。
-    そのままだと、表示中でない行の色を変えると表示中の面の色が変わり、表示中の行の
-    色を変えても面は変わらない。元コードの処理のあとに、置かれた面の色に戻す。
+    元コードは _preview_entry の色で塗るが、面を作るのを中断すると _preview_entry は
+    置かれた面とは別のシリーズを指す (track_preview_surface)。元コードの処理のあとに直す。
     """
     from app.ui.series_panel import PREVIEW_KEY, color_for_key
 
@@ -946,28 +875,27 @@ def make_visibility(window):
     from app.ui.series_panel import PREVIEW_KEY, ROLE_FIXED, ROLE_MOVING
 
     def toggle_preview():
-        viewer = getattr(window, "viewer3d", None)
-        viewer.set_visible(PREVIEW_KEY, not getattr(window, "_mac_preview_visible", True))
+        window.viewer3d.set_visible(PREVIEW_KEY,
+                                    not getattr(window, "_mac_preview_visible", True))
 
     def visibility(entry):
         if getattr(window, "preview_mode", False):
             shown = getattr(window, "_mac_preview_shown", None)
             if not hasattr(window, "_mac_preview_shown"):     # 面を追えないときは元コードの値
                 shown = getattr(window, "_preview_entry", None)
-            if shown is not None and entry is shown:
-                visible = getattr(window, "_mac_preview_visible", None)
-                if visible is None:                           # 出し入れを追えない
-                    return EYE_ON, None, "プレビューで表示中"
-                return (EYE_ON if visible else EYE_OFF), toggle_preview, \
-                    "プレビューを 3D に表示する / 隠す"
-            return EYE_NONE, None, "プレビューでは選んだ 1 件だけを表示する"
+            if shown is None or entry is not shown:
+                return EYE_NONE, None, "プレビューでは選んだ 1 件だけを表示する"
+            visible = getattr(window, "_mac_preview_visible", None)
+            if visible is None:                               # 出し入れを追えない
+                return EYE_ON, None, "プレビューで表示中"
+            return (EYE_ON if visible else EYE_OFF), toggle_preview, \
+                "プレビューを 3D に表示する / 隠す"
         box = {ROLE_FIXED: getattr(window, "show_fixed", None),
                ROLE_MOVING: getattr(window, "show_moving", None)}.get(entry.role)
         if box is None:
             return EYE_NONE, None, "Fixed か Moving にすると 3D に表示される"
-        state = EYE_ON if box.isChecked() else EYE_OFF
-        toggle = box.toggle if box.isEnabled() else None
-        return state, toggle, "3D に表示する / 隠す"
+        return (EYE_ON if box.isChecked() else EYE_OFF,
+                box.toggle if box.isEnabled() else None, "3D に表示する / 隠す")
 
     return visibility
 
@@ -975,8 +903,7 @@ def make_visibility(window):
 # 元コードが Moving の微調整に使う矢印キー (MainWindow._install_shortcuts)
 NAV_KEYS = frozenset((QtCore.Qt.Key_Left, QtCore.Qt.Key_Right, QtCore.Qt.Key_Up,
                       QtCore.Qt.Key_Down, QtCore.Qt.Key_PageUp, QtCore.Qt.Key_PageDown))
-# これらにフォーカスがあるときは、矢印キーをその部品自身の操作 (行の移動、カーソル、
-# 数値の増減) に使う
+# これらにフォーカスがあるときは、矢印キーをその部品自身の操作に使う
 NAV_WIDGETS = (QtWidgets.QAbstractItemView, QtWidgets.QLineEdit, QtWidgets.QTextEdit,
                QtWidgets.QPlainTextEdit, QtWidgets.QAbstractSpinBox)
 
@@ -993,82 +920,66 @@ def is_nav_key(event) -> bool:
 class NavKeyGuard(QtCore.QObject):
     """一覧や入力欄にフォーカスがあるとき、矢印キーをその部品に渡す。
 
-    元コードは矢印キー / PageUp / PageDown (と Shift 付き) を、アプリ全体で効く
-    QShortcut (ApplicationShortcut) にして Moving を動かしている。そのままでは
-    ブラウザの木で上下キーを押しても行は動かず、どの手順でも Moving が 1 mm ずれる。
-
-    Qt はショートカットを発動する前に、フォーカスのある部品へ ShortcutOverride を
-    送り、部品がそれを受け取る (accept) とショートカットを発動せずにキーを部品へ渡す。
-    そこで、フォーカスが一覧・入力欄 (NAV_WIDGETS) にある間だけ、その部品に
-    フィルタを付けて矢印キーの ShortcutOverride を受け取る。元コードの QShortcut は
-    触らないので、3D ビューやボタンにフォーカスがあるときは今までどおり微調整できる。
-    フィルタはフォーカスのある 1 つの部品にしか付けない (アプリ全体のフィルタは
-    すべてのイベントで Python が呼ばれて重いため)。
+    元コードは矢印キーをアプリ全体の QShortcut にして Moving を動かすので、そのままでは
+    木で上下キーを押すと Moving が動く。フォーカスのある NAV_WIDGETS の 1 つにだけ
+    フィルタを付け、矢印キーの ShortcutOverride を受け取って部品へ渡す
+    (元コードの QShortcut は触らない。アプリ全体のフィルタは重いので使わない)。
     """
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._watched: QtWidgets.QWidget | None = None
+        self.watched: QtWidgets.QWidget | None = None
         app = QtWidgets.QApplication.instance()
         if app is not None:
             app.focusChanged.connect(self._on_focus)
             self._on_focus(None, app.focusWidget())
 
-    @property
-    def watched(self):
-        return self._watched
-
     def _on_focus(self, _old, new):
-        if new is self._watched:
+        if new is self.watched:
             return
-        if self._watched is not None:
+        if self.watched is not None:
             try:
-                self._watched.removeEventFilter(self)
+                self.watched.removeEventFilter(self)
             except RuntimeError:                       # 部品がもう消えていた
                 pass
-        self._watched = None
+        self.watched = None
         if isinstance(new, NAV_WIDGETS):
             new.installEventFilter(self)
-            self._watched = new
+            self.watched = new
 
     def eventFilter(self, obj, event):                 # noqa: N802
-        if event.type() == QtCore.QEvent.ShortcutOverride and obj is self._watched \
+        if event.type() == QtCore.QEvent.ShortcutOverride and obj is self.watched \
                 and is_nav_key(event):
             event.accept()                 # ショートカットにせず、キーとして部品に届ける
             return True
         return False
 
 
-def install_nav_key_guard(window) -> NavKeyGuard:
-    parent = window if isinstance(window, QtCore.QObject) else None
-    guard = NavKeyGuard(parent)
-    window.nav_key_guard = guard
-    return guard
-
-
 def install_series_browser(window, view) -> bool:
-    """目のアイコンと結合の元の記録を、メインウィンドウにつなぐ。
+    """目のアイコンと結合の元の記録を、メインウィンドウにつなぐ (view は SeriesView)。
 
-    view は SeriesView (木 view.tree を持つ)。元コードが想定と違えば何もしない。
-    ブラウザの木 (と一覧・入力欄) で矢印キーが元コードの微調整に取られないようにもする。
+    元コードが想定と違えば何もしない。矢印キーが一覧や入力欄で微調整に取られないようにもする。
     """
-    install_nav_key_guard(window)
+    window.nav_key_guard = NavKeyGuard(window if isinstance(window, QtCore.QObject) else None)
     panel = getattr(window, "series_panel", None)
     tree = getattr(view, "tree", None)
     boxes = [getattr(window, n, None) for n in ("show_fixed", "show_moving")]
     if panel is None or tree is None:
         log.warning("シリーズ一覧が想定と異なるため、ブラウザの木をつなぎません")
         return False
+
+    def update_tree(*_):
+        tree.viewport().update()
+
     if all(isinstance(b, QtWidgets.QAbstractButton) for b in boxes):
-        if track_preview_surface(window, lambda: tree.viewport().update()):
+        if track_preview_surface(window, update_tree):
             follow_preview_color(window, panel)
         tree.visibility = make_visibility(window)
         for box in boxes:
-            box.toggled.connect(lambda *_: tree.viewport().update())
-        tabs = getattr(window, "mode_tabs", None)
-        signal = getattr(tabs, "currentChanged", None)
+            box.toggled.connect(update_tree)
+        signal = getattr(getattr(window, "mode_tabs", None), "currentChanged", None)
         if signal is not None:
-            signal.connect(lambda *_: tree.viewport().update())
+            signal.connect(update_tree)
     else:
         log.warning("表示の切替 (show_fixed / show_moving) が見つからないため、目を出しません")
 
@@ -1086,9 +997,8 @@ def install_series_browser(window, view) -> bool:
         original(result)
         added = [e for e in panel.entries if id(e) not in before]
         if added and getattr(added[-1], "merged", False) and fixed is not None \
-                and moving is not None:
-            if record_sources(added[-1], [fixed, moving]):
-                tree.rebuild()
+                and moving is not None and record_sources(added[-1], [fixed, moving]):
+            tree.rebuild()
 
     # 元コードは結合を始めるときに self._on_merge_done を引くので、インスタンスに置けば効く
     window._on_merge_done = on_merge_done

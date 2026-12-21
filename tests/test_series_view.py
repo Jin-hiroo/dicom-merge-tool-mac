@@ -1,44 +1,11 @@
 """series_view.py / mac_controls.py: シリーズ一覧の表示切替・サムネイル・ボタンの出し方。"""
-import os
-import sys
-import tempfile
-from pathlib import Path
-
 import numpy as np
-import pytest
+from PyQt5 import QtCore, QtGui, QtWidgets
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "macos"))
-
-if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
-        and not os.environ.get("QT_QPA_PLATFORM"):
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-
-import launcher  # noqa: E402
-
-# 他のテストが先に済ませていれば (同じプロセスで 1 回しかできない) そのまま使う
-if "app.core.session" not in sys.modules:
-    launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
-
-from PyQt5 import QtCore, QtGui, QtWidgets  # noqa: E402
-
-from app.core.volume import Volume  # noqa: E402
-from app.ui.series_panel import ROLE_FIXED, ROLE_MOVING, SeriesEntry, SeriesPanel  # noqa: E402
-import mac_controls  # noqa: E402
-import series_view  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-
-
-@pytest.fixture
-def settings():
-    s = QtCore.QSettings("head3Dv1", "test-series-view")
-    s.clear()
-    yield s
-    s.clear()
+from app.core.volume import Volume
+from app.ui.series_panel import ROLE_FIXED, ROLE_MOVING, SeriesEntry, SeriesPanel
+import mac_controls
+import series_view
 
 
 def _volume(blocks, shape=(40, 40, 40), direction=None):
@@ -189,8 +156,8 @@ def test_double_click_loads_unloaded_series(qapp, settings):
     panel, view = _panel(settings, entries)
     requested = []
     panel.load_requested.connect(requested.append)
-    view._on_double_click(panel.list.item(0))
-    view._on_double_click(panel.list.item(1))
+    panel.list.itemDoubleClicked.emit(panel.list.item(0))
+    panel.list.itemDoubleClicked.emit(panel.list.item(1))
     assert requested == [1]
     panel.close()
 

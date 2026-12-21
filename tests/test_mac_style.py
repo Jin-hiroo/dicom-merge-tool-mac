@@ -1,26 +1,11 @@
 """mac_style.py: 暗い配色の仕上げ (Fusion + 色の組 + 追加のスタイルシート)。"""
-import os
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PyQt5 import QtCore, QtGui, QtWidgets
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "macos"))
-
-if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
-        and not os.environ.get("QT_QPA_PLATFORM"):
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-
-from PyQt5 import QtCore, QtGui, QtWidgets  # noqa: E402
-
-import mac_style  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+import mac_style
 
 
 @pytest.fixture
@@ -56,9 +41,10 @@ def test_write_icons_makes_every_image(qapp, tmp_path):
     icons = mac_style.write_icons(tmp_path / "theme")
     assert set(icons) == set(mac_style.ICONS)
     for name, path in icons.items():
-        assert path == (tmp_path / "theme" / f"{name}.png").as_posix()
+        folder = Path(path).parent
+        assert path == (folder / f"{name}.png").as_posix() and tmp_path / "theme" in folder.parents
         for suffix, scale in (("", 1), ("@2x", 2)):
-            image = QtGui.QImage(str(tmp_path / "theme" / f"{name}{suffix}.png"))
+            image = QtGui.QImage(str(folder / f"{name}{suffix}.png"))
             shape = mac_style.ICONS[name][0]
             assert image.width() == mac_style.ICON_SIZE[shape] * scale
             # 透明なだけの画像ではない

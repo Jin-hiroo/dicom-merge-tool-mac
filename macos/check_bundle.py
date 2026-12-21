@@ -1,10 +1,7 @@
-"""ビルドした head3Dv1.app の静的検査。
+"""ビルドした head3Dv1.app の静的検査。``python macos/check_bundle.py dist/head3Dv1.app``
 
-    python macos/check_bundle.py dist/head3Dv1.app
-
-* 同梱の Mach-O がすべて arm64 を含むこと (Rosetta 用 x86_64 だけのものが混ざっていない)
-* 同梱バイナリが要求する最小 macOS が Info.plist の LSMinimumSystemVersion 以下であること
-* アドホック署名が壊れていないこと (codesign --verify)
+同梱の Mach-O がすべて arm64 を含み、要求する最小 macOS が LSMinimumSystemVersion 以下で、
+アドホック署名が壊れていないこと (codesign --verify) を確かめる。
 """
 from __future__ import annotations
 

@@ -1,28 +1,10 @@
 """window_title.py: 題名のセッション名と、未保存の印。"""
 import os
-import sys
-import tempfile
-from pathlib import Path
 
 import pytest
+from PyQt5 import QtWidgets
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "macos"))
-
-if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
-        and not os.environ.get("QT_QPA_PLATFORM"):
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-
-import launcher  # noqa: E402
-
-if "app.core.session" not in sys.modules:
-    launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
-os.environ["HEAD3DV1_NO_RESTORE"] = "1"
-os.environ["HEAD3DV1_SETTINGS_SCOPE"] = "test-window-title"   # 本物の設定に書かない
-
-from PyQt5 import QtCore, QtWidgets  # noqa: E402
-
-import window_title as wt  # noqa: E402
+import window_title as wt
 
 
 def test_document_title():
@@ -64,11 +46,6 @@ class FakeWindow(QtWidgets.QWidget):
 
     def _on_merge_done(self, result):
         self.calls.append(("merge", result))
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
 def test_title_tracks_changes_and_saves(qapp, tmp_path):

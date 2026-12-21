@@ -129,5 +129,15 @@ The benchmark meshes have 4416 cells, under the cutoff, so click now takes the o
 path and the earlier 90% saving is gone; that path is unchanged from base. The timeline savings
 hold.
 
+## Review round 2
+`TimelineBar._drop` now disconnects each removed marker and clears its held state before Qt
+deletes it. Before the fix, releasing the old button selected index 0 after a clear or index 1
+after a shrink. All four cases (visible and hidden bars) now pass, including a fresh click on
+the new marker. The Windows suite had 244 passes, 1 skip and the 2 known updater failures.
+
+`python bench/bench_mac_a.py --only timeline` (best per path across three runs) measured
+4,039 µs for add (150), 2,911 µs for refresh (150) and 5,716 µs for refresh (300).
+These calls still take 95% to 97% less time than the original baseline above.
+
 ## Open issues
 - Line count target (30%) missed, see above.

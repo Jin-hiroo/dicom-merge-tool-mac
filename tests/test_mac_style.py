@@ -56,9 +56,10 @@ def test_write_icons_makes_every_image(qapp, tmp_path):
     icons = mac_style.write_icons(tmp_path / "theme")
     assert set(icons) == set(mac_style.ICONS)
     for name, path in icons.items():
-        assert path == (tmp_path / "theme" / f"{name}.png").as_posix()
+        folder = Path(path).parent
+        assert path == (folder / f"{name}.png").as_posix() and tmp_path / "theme" in folder.parents
         for suffix, scale in (("", 1), ("@2x", 2)):
-            image = QtGui.QImage(str(tmp_path / "theme" / f"{name}{suffix}.png"))
+            image = QtGui.QImage(str(folder / f"{name}{suffix}.png"))
             shape = mac_style.ICONS[name][0]
             assert image.width() == mac_style.ICON_SIZE[shape] * scale
             # 透明なだけの画像ではない

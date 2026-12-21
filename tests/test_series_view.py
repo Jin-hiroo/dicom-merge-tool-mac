@@ -189,8 +189,8 @@ def test_double_click_loads_unloaded_series(qapp, settings):
     panel, view = _panel(settings, entries)
     requested = []
     panel.load_requested.connect(requested.append)
-    view._on_double_click(panel.list.item(0))
-    view._on_double_click(panel.list.item(1))
+    panel.list.itemDoubleClicked.emit(panel.list.item(0))
+    panel.list.itemDoubleClicked.emit(panel.list.item(1))
     assert requested == [1]
     panel.close()
 

@@ -1,43 +1,25 @@
 """作業の手順タブと、畳める左右のパネル (Fusion 360 の作業スペースのような画面)。
 
-元コードは右側にセグメント・位置合わせ・結合/書出しのパネルを縦に積み、
-3D ビューの上に「位置合わせ / プレビュー」のタブを置いていた。たまにしか使わない
-人には、どれから触ればよいのかが分かりにくく、3D ビューも狭かった。
+元コードの部品はそのまま使い、置き場所だけ変える。
 
-ここでは次のように組み替える (元コードの部品はそのまま使い、置き場所だけ変える)。
+1. ウィンドウの最上段に手順のタブ (読込 → セグメント → 位置合わせ → 結合・書出し) を並べ、
+   選んだ手順の道具だけを右側に出す。まだ使えない手順は薄く表示して理由をツールチップに出し
+   (文は MacMainWindow._why_disabled)、押すと理由をステータスバーに出す
+2. 左 (シリーズ一覧) と右 (道具) のパネルは見出しの « / » で畳め、状態は QSettings に残す
 
-1. ウィンドウの最上段に手順のタブを並べる (Fusion の SOLID / SURFACE … の列)。
-   読込 → セグメント → 位置合わせ → 結合・書出し。選んだ手順の道具だけを右側に出す。
-   まだ使えない手順 (Fixed / Moving が決まる前の位置合わせなど) は薄く表示し、
-   理由をツールチップに出す。理由の文は MacMainWindow._why_disabled を使う。
-   押しても切り替えず、理由をステータスバーに出す。前の手順へはいつでも戻れる。
-2. 左 (シリーズ一覧) と右 (道具) のパネルは見出しの « / » で畳める。畳んだ側は
-   手順タブの列の端に開くボタンが出る。畳んだ状態は QSettings に残す。
-
-元コードの「位置合わせ / プレビュー」のタブ (mode_tabs) との関係:
-手順は「何をするか」、mode_tabs は「3D に何を出すか」で、別の軸になっている。
-プレビュー (選んだ 1 件だけを表示) はどの手順でも中身の確認に役立つ一方、
-元コードはプレビュー中に役割 (Fixed / Moving) のボタンを隠すので、手順に
-固定で結び付けると読込の手順で Fixed / Moving を決められなくなる。そこで、
-
-- mode_tabs は隠し、手順タブの列の右端に「プレビュー」の切替ボタンを置く。
-  ボタンは mode_tabs.setCurrentIndex を呼ぶだけで、モードの切り替えは元コードの
-  on_mode_changed (currentChanged に繋がっている) がこれまでどおり行う。
-- 位置合わせの手順はプレビューでは意味がないので、選ぶとプレビューを切る。
-  位置合わせの手順にいるときにプレビューを入れたら、読込の手順に移る。
-- 結合・書出しはプレビュー中でも選べる (元コードはプレビュー中、表示中の 1 件を
-  書き出す。結合のボタンは元コードが隠す)。
-
-手順の可否を決めるとき「処理中」は理由にしない。メッシュを作るたびに手順タブが
-薄くなったり戻ったりしてちらつくため。処理中は元コードが各パネルを押せなくする。
+元コードの mode_tabs (位置合わせ / プレビュー) は「3D に何を出すか」で手順とは別の軸なので、
+隠して手順タブの列の右端に「プレビュー」の切替を置く (mode_tabs.setCurrentIndex を呼ぶだけ)。
+位置合わせを選ぶとプレビューを切り、位置合わせ中にプレビューを入れると読込に移る。
+手順の可否に「処理中」は使わない (メッシュを作るたびにタブがちらつくため)。
 """
 from __future__ import annotations
 
 import logging
+from functools import lru_cache
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-from mac_style import ACCENT, TEXT, TEXT_DISABLED, TEXT_MUTED, _repolish
+from mac_style import TEXT, TEXT_DISABLED, TEXT_MUTED, make_icon, repolish, set_flag
 
 log = logging.getLogger("head3Dv1")
 
@@ -65,35 +47,29 @@ SETTINGS_RIGHT = "layout/right_collapsed"
 
 RIGHT_MIN_WIDTH = 320
 RIGHT_MAX_WIDTH = 420
+ICON_PX = 16
 
 
 # ---------------------------------------------------------------------------
-# 純粋な判定 (テストしやすいよう Qt に依存しない)
+# 純粋な判定 (Qt に依存しない)
 # ---------------------------------------------------------------------------
 def step_reasons(has_loaded: bool, fixed, moving, preview_mode: bool, why_disabled,
                  preview_target=None) -> dict:
-    """手順ごとの「使えない理由」。空文字なら使える。
+    """手順ごとの「使えない理由」(空文字なら使える)。
 
-    ``why_disabled`` は MainWindow._why_disabled と同じ引数を取る関数。
-    ``preview_target`` はプレビューで表示しているシリーズ (元コードの _export_target)。
-    処理中 (busy) は理由にしない (モジュールの説明を参照)。
+    why_disabled は MainWindow._why_disabled と同じ引数を取る関数、preview_target は
+    プレビューで表示しているシリーズ (元コードの _export_target)。
     """
-    reasons = {
-        "load": "",
-        "segment": "" if has_loaded else NEED_LOADED,
-        "align": why_disabled(fixed, moving, False, need_moving=True),
-    }
-    if preview_mode:
-        # プレビュー中は表示している 1 件を書き出せる
-        if not has_loaded:
-            reasons["merge"] = NEED_LOADED
-        elif preview_target is None or not getattr(preview_target, "loaded", False):
-            reasons["merge"] = NEED_PREVIEW
-        else:
-            reasons["merge"] = ""
-    else:
+    reasons = {"load": "", "segment": "" if has_loaded else NEED_LOADED,
+               "align": why_disabled(fixed, moving, False, need_moving=True)}
+    if not preview_mode:
         # 結合には Moving も要るが、Fixed だけでも書き出しはできる
         reasons["merge"] = why_disabled(fixed, moving, False, need_moving=False)
+    elif not has_loaded:
+        reasons["merge"] = NEED_LOADED
+    else:       # プレビュー中は表示している 1 件を書き出せる
+        loaded = preview_target is not None and getattr(preview_target, "loaded", False)
+        reasons["merge"] = "" if loaded else NEED_PREVIEW
     return reasons
 
 
@@ -123,11 +99,8 @@ def settings_bool(value) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# 小さな絵 (手順の印)
+# 手順の印
 # ---------------------------------------------------------------------------
-ICON_PX = 16
-
-
 def _paint_icon(painter: QtGui.QPainter, key: str, color: QtGui.QColor):
     pen = QtGui.QPen(color, 1.5)
     pen.setJoinStyle(QtCore.Qt.RoundJoin)
@@ -165,51 +138,49 @@ def _paint_icon(painter: QtGui.QPainter, key: str, color: QtGui.QColor):
         painter.drawEllipse(P(8, 8), 2.2, 2.2)
 
 
+@lru_cache(maxsize=None)
 def step_icon(key: str) -> QtGui.QIcon:
     """手順の印。選んでいるときは白、普段は控えめな色、使えないときは薄く。"""
-    icon = QtGui.QIcon()
-    for color, mode, state in ((TEXT_MUTED, QtGui.QIcon.Normal, QtGui.QIcon.Off),
-                               ("#ffffff", QtGui.QIcon.Normal, QtGui.QIcon.On),
-                               (TEXT, QtGui.QIcon.Active, QtGui.QIcon.Off),
-                               ("#ffffff", QtGui.QIcon.Active, QtGui.QIcon.On),
-                               (TEXT_DISABLED, QtGui.QIcon.Disabled, QtGui.QIcon.Off),
-                               (TEXT_DISABLED, QtGui.QIcon.Disabled, QtGui.QIcon.On)):
-        for scale in (1, 2):
-            pixmap = QtGui.QPixmap(ICON_PX * scale, ICON_PX * scale)
-            pixmap.fill(QtCore.Qt.transparent)
-            painter = QtGui.QPainter(pixmap)
-            painter.setRenderHint(QtGui.QPainter.Antialiasing)
-            painter.scale(scale, scale)
-            _paint_icon(painter, key, QtGui.QColor(color))
-            painter.end()
-            pixmap.setDevicePixelRatio(scale)
-            icon.addPixmap(pixmap, mode, state)
-    return icon
+    I = QtGui.QIcon
+    return make_icon(ICON_PX, lambda p, c: _paint_icon(p, key, c), (
+        (TEXT_MUTED, I.Normal, I.Off), ("#ffffff", I.Normal, I.On),
+        (TEXT, I.Active, I.Off), ("#ffffff", I.Active, I.On),
+        (TEXT_DISABLED, I.Disabled, I.Off), (TEXT_DISABLED, I.Disabled, I.On)))
 
 
+@lru_cache(maxsize=None)
 def dimmed_icon(key: str) -> QtGui.QIcon:
     """薄く表示する手順の印 (押せるボタンのまま、絵だけ薄くする)。"""
-    icon = QtGui.QIcon()
-    for scale in (1, 2):
-        pixmap = QtGui.QPixmap(ICON_PX * scale, ICON_PX * scale)
-        pixmap.fill(QtCore.Qt.transparent)
-        painter = QtGui.QPainter(pixmap)
-        painter.setRenderHint(QtGui.QPainter.Antialiasing)
-        painter.scale(scale, scale)
-        _paint_icon(painter, key, QtGui.QColor(TEXT_DISABLED))
-        painter.end()
-        pixmap.setDevicePixelRatio(scale)
-        icon.addPixmap(pixmap)
-    return icon
+    return make_icon(ICON_PX, lambda p, c: _paint_icon(p, key, c),
+                     ((TEXT_DISABLED, QtGui.QIcon.Normal, QtGui.QIcon.Off),))
 
 
 # ---------------------------------------------------------------------------
 # 部品
 # ---------------------------------------------------------------------------
-def _flag(widget: QtWidgets.QWidget, name: str, value):
-    if widget.property(name) != value:
-        widget.setProperty(name, value)
-        _repolish(widget)
+def _label(text: str, name: str, wrap=False) -> QtWidgets.QLabel:
+    label = QtWidgets.QLabel(text)
+    label.setObjectName(name)
+    label.setWordWrap(wrap)
+    return label
+
+
+def _tool_button(name: str, text: str, tip: str) -> QtWidgets.QToolButton:
+    button = QtWidgets.QToolButton()
+    button.setObjectName(name)
+    button.setText(text)
+    button.setToolTip(tip)
+    button.setCursor(QtCore.Qt.PointingHandCursor)
+    return button
+
+
+def _step_button(name: str, text: str, icon: QtGui.QIcon) -> QtWidgets.QToolButton:
+    button = _tool_button(name, text, "")
+    button.setIcon(icon)
+    button.setIconSize(QtCore.QSize(ICON_PX, ICON_PX))
+    button.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+    button.setCheckable(True)
+    return button
 
 
 class PaneHeader(QtWidgets.QWidget):
@@ -224,14 +195,9 @@ class PaneHeader(QtWidgets.QWidget):
         row = QtWidgets.QHBoxLayout(self)
         row.setContentsMargins(10, 0, 4, 0)
         row.setSpacing(4)
-        self.label = QtWidgets.QLabel(title)
-        self.label.setObjectName("paneTitle")
-        self.button = QtWidgets.QToolButton()
-        self.button.setObjectName("paneCollapse")
-        self.button.setText(arrow)
-        self.button.setToolTip(tip)
+        self.label = _label(title, "paneTitle")
+        self.button = _tool_button("paneCollapse", arrow, tip)
         self.button.setAutoRaise(True)
-        self.button.setCursor(QtCore.Qt.PointingHandCursor)
         self.button.clicked.connect(self.collapse_requested)
         row.addWidget(self.label, 1)
         row.addWidget(self.button)
@@ -250,67 +216,36 @@ class LoadPanel(QtWidgets.QWidget):
         # 元コードのパネル (枠の余白 + レイアウトの余白) と中身の位置を揃える
         layout.setContentsMargins(19, 19, 19, 10)
         layout.setSpacing(6)
-
         self.add_btn = QtWidgets.QPushButton("＋ DICOM フォルダを追加…")
         self.add_btn.setToolTip("DICOM フォルダを選んで、中のシリーズを一覧に並べる")
         self.add_btn.setProperty("primary", True)
-        layout.addWidget(self.add_btn)
-
-        self.hint = QtWidgets.QLabel()
-        self.hint.setObjectName("stepHint")
-        self.hint.setWordWrap(True)
-        layout.addWidget(self.hint)
-
-        layout.addSpacing(6)
-        layout.addWidget(self._section("選択中のシリーズ"))
-        self.title = QtWidgets.QLabel("なし")
-        self.title.setObjectName("loadTitle")
-        self.title.setWordWrap(True)
-        self.detail = QtWidgets.QLabel()
-        self.detail.setObjectName("loadDetail")
-        self.detail.setWordWrap(True)
-        layout.addWidget(self.title)
-        layout.addWidget(self.detail)
-
-        layout.addSpacing(6)
-        layout.addWidget(self._section("役割"))
+        self.hint = _label("", "stepHint", wrap=True)
+        self.title = _label("なし", "loadTitle", wrap=True)
+        self.detail = _label("", "loadDetail", wrap=True)
+        for item in (self.add_btn, self.hint, 6, _label("選択中のシリーズ", "sectionLabel"),
+                     self.title, self.detail, 6, _label("役割", "sectionLabel")):
+            if isinstance(item, int):
+                layout.addSpacing(item)
+            else:
+                layout.addWidget(item)
         form = QtWidgets.QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
         form.setHorizontalSpacing(10)
         form.setVerticalSpacing(4)
-        self.fixed_label = QtWidgets.QLabel()
-        self.moving_label = QtWidgets.QLabel()
-        for label in (self.fixed_label, self.moving_label):
-            label.setWordWrap(True)
-        form.addRow(self._role_name("Fixed"), self.fixed_label)
-        form.addRow(self._role_name("Moving"), self.moving_label)
+        self.fixed_label = _label("", "", wrap=True)
+        self.moving_label = _label("", "", wrap=True)
+        form.addRow(_label("Fixed", "roleName"), self.fixed_label)
+        form.addRow(_label("Moving", "roleName"), self.moving_label)
         layout.addLayout(form)
-
-    @staticmethod
-    def _section(text: str) -> QtWidgets.QLabel:
-        label = QtWidgets.QLabel(text)
-        label.setObjectName("sectionLabel")
-        return label
-
-    @staticmethod
-    def _role_name(text: str) -> QtWidgets.QLabel:
-        label = QtWidgets.QLabel(text)
-        label.setObjectName("roleName")
-        return label
 
     def update_state(self, entries, current, fixed, moving):
         loaded = sum(1 for e in entries if getattr(e, "loaded", False))
         self.hint.setText(load_hint(len(entries), loaded, fixed, moving))
-        if current is None:
-            self.title.setText("なし")
-            self.detail.setText("")
-        else:
-            self.title.setText(str(getattr(current, "title", "")))
-            detail = current.detail() if hasattr(current, "detail") else ""
-            self.detail.setText(detail)
+        self.title.setText("なし" if current is None else str(getattr(current, "title", "")))
+        self.detail.setText(current.detail() if hasattr(current, "detail") else "")
         for label, entry in ((self.fixed_label, fixed), (self.moving_label, moving)):
             label.setText(entry.title if entry is not None else "未設定")
-            _flag(label, "unset", entry is None)
+            set_flag(label, "unset", entry is None)
 
 
 # ---------------------------------------------------------------------------
@@ -335,9 +270,8 @@ class WorkflowSteps(QtCore.QObject):
         self.load_panel.add_btn.clicked.connect(window.series_panel.add_folder_requested)
         self.right = self._build_right()
         self._build_left_header()
-
-        index = splitter.indexOf(old_right)
-        splitter.replaceWidget(index, self.right)
+        # replaceWidget は前の幅を引き継ぐ (insertWidget では右の幅が変わる)
+        splitter.replaceWidget(splitter.indexOf(old_right), self.right)
         old_right.hide()
         old_right.deleteLater()
         splitter.setCollapsible(splitter.indexOf(self.right), False)
@@ -359,10 +293,9 @@ class WorkflowSteps(QtCore.QObject):
     def _install_undo_shortcuts(self):
         """位置合わせの手順を出していなくても Cmd+Z / Cmd+Shift+Z を効かせる。
 
-        元コードでは「元に戻す」「やり直す」ボタンにショートカットが付いているが、
-        ボタンが隠れると効かなくなる。一方、矢印キーでの移動はアプリ全体で効くので、
-        ほかの手順で動かしたものを戻せなくなる。ボタンが見えない間だけ、窓に付けた
-        同じショートカットでボタンを押す (両方が有効だと Qt はどちらも動かさない)。
+        元コードのショートカットはボタンが隠れると効かないが、矢印キーでの移動はどこでも
+        効く。ボタンが見えない間だけ、窓に付けた同じショートカットでボタンを押す
+        (両方が有効だと Qt はどちらも動かさない)。
         """
         panel = self.window.align_panel
         self._undo_shortcuts = []
@@ -390,10 +323,9 @@ class WorkflowSteps(QtCore.QObject):
         except ImportError:
             return None
         modes = [mode for _, mode in MODE_TABS]
-        if MODE_ALIGN not in modes or MODE_PREVIEW not in modes:
-            return None
         tabs = getattr(self.window, "mode_tabs", None)
-        if not isinstance(tabs, QtWidgets.QTabBar) or tabs.count() != len(modes):
+        if MODE_ALIGN not in modes or MODE_PREVIEW not in modes \
+                or not isinstance(tabs, QtWidgets.QTabBar) or tabs.count() != len(modes):
             return None
         return {"align": modes.index(MODE_ALIGN), "preview": modes.index(MODE_PREVIEW)}
 
@@ -408,21 +340,20 @@ class WorkflowSteps(QtCore.QObject):
             return
         self.window.mode_tabs.setCurrentIndex(self._mode_index["preview" if on else "align"])
 
-    def _sync_preview_button(self, *_):
-        button = getattr(self, "preview_btn", None)
-        if button is None:
-            return
-        on = self.preview_mode
-        if button.isChecked() != on:
+    def _sync_preview_checked(self):
+        button = self.preview_btn
+        if button is not None and button.isChecked() != self.preview_mode:
             button.blockSignals(True)
-            button.setChecked(on)
+            button.setChecked(self.preview_mode)
             button.blockSignals(False)
-        if on and self.current == "align":
+
+    def _sync_preview_button(self, *_):
+        if getattr(self, "preview_btn", None) is None:
+            return
+        self._sync_preview_checked()
+        if self.preview_mode and self.current == "align":
             self.select("load")
         self.refresh()
-
-    def _on_preview_clicked(self, checked: bool):
-        self.set_preview(checked)
 
     # -- 組み立て ------------------------------------------------------------
     def _build_bar(self) -> QtWidgets.QWidget:
@@ -442,36 +373,19 @@ class WorkflowSteps(QtCore.QObject):
         self.buttons: dict[str, QtWidgets.QToolButton] = {}
         for i, (key, name, _tip) in enumerate(STEPS):
             if i:
-                arrow = QtWidgets.QLabel("›")
-                arrow.setObjectName("stepArrow")
-                row.addWidget(arrow)
-            button = QtWidgets.QToolButton()
-            button.setObjectName("stepButton")
-            button.setText(name)
-            button.setIcon(step_icon(key))
-            button.setIconSize(QtCore.QSize(ICON_PX, ICON_PX))
-            button.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
-            button.setCheckable(True)
-            button.setCursor(QtCore.Qt.PointingHandCursor)
+                row.addWidget(_label("›", "stepArrow"))
+            button = self.buttons[key] = _step_button("stepButton", name, step_icon(key))
             button.clicked.connect(lambda _=False, k=key: self._on_step_clicked(k))
             self.group.addButton(button)
-            self.buttons[key] = button
             row.addWidget(button)
         row.addStretch(1)
 
         self.preview_btn = None
         if self._mode_index is not None:
-            self.preview_btn = QtWidgets.QToolButton()
-            self.preview_btn.setObjectName("previewToggle")
-            self.preview_btn.setText("プレビュー")
-            self.preview_btn.setIcon(step_icon("preview"))
-            self.preview_btn.setIconSize(QtCore.QSize(ICON_PX, ICON_PX))
-            self.preview_btn.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
-            self.preview_btn.setCheckable(True)
+            self.preview_btn = _step_button("previewToggle", "プレビュー", step_icon("preview"))
             self.preview_btn.setChecked(self.preview_mode)
             self.preview_btn.setToolTip(PREVIEW_TIP)
-            self.preview_btn.setCursor(QtCore.Qt.PointingHandCursor)
-            self.preview_btn.clicked.connect(self._on_preview_clicked)
+            self.preview_btn.clicked.connect(self.set_preview)
             row.addWidget(self.preview_btn)
 
         self.open_right_btn = self._edge_button("«", "道具のパネルを開く")
@@ -482,12 +396,8 @@ class WorkflowSteps(QtCore.QObject):
 
     @staticmethod
     def _edge_button(text: str, tip: str) -> QtWidgets.QToolButton:
-        button = QtWidgets.QToolButton()
-        button.setObjectName("paneOpen")
-        button.setText(text)
-        button.setToolTip(tip)
+        button = _tool_button("paneOpen", text, tip)
         button.setAutoRaise(True)
-        button.setCursor(QtCore.Qt.PointingHandCursor)
         button.hide()
         return button
 
@@ -500,26 +410,25 @@ class WorkflowSteps(QtCore.QObject):
         self.right_header = PaneHeader(STEP_NAMES[self.current], "»", "道具のパネルを畳む")
         self.right_header.collapse_requested.connect(lambda: self.set_right_collapsed(True))
         layout.addWidget(self.right_header)
-
         self.stack = QtWidgets.QStackedWidget()
+        layout.addWidget(self.stack, 1)
         self.pages: dict[str, QtWidgets.QWidget] = {}
         self.next_buttons: dict[str, QtWidgets.QPushButton] = {}
+        # 入れ物を組んでから元コードのパネルを入れる (Qt は親が変わるたびに部品を
+        # スタイルシートで描き直すので、入れ物ごと何度も動かすと遅い)
         for key in STEP_KEYS:
             panel = self.load_panel if key == "load" else getattr(self.window, STEP_PANELS[key])
             if isinstance(panel, QtWidgets.QGroupBox):
                 # 見出しは上の帯が出すので、パネル自身の見出しと帯は消す
                 panel.setTitle("")
                 panel.setProperty("pane", True)
-                _repolish(panel)
-            page = self._page(key, panel)
-            self.pages[key] = page
-            self.stack.addWidget(page)
-        layout.addWidget(self.stack, 1)
+            self._page(key).insertWidget(0, panel)      # 親が変わるので描き直しもされる
         right.setMinimumWidth(RIGHT_MIN_WIDTH)
         right.setMaximumWidth(RIGHT_MAX_WIDTH)
         return right
 
-    def _page(self, key: str, panel: QtWidgets.QWidget) -> QtWidgets.QWidget:
+    def _page(self, key: str) -> QtWidgets.QVBoxLayout:
+        """key の手順のページを作り、パネルを入れる列を返す。"""
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
@@ -528,7 +437,6 @@ class WorkflowSteps(QtCore.QObject):
         column = QtWidgets.QVBoxLayout(holder)
         column.setContentsMargins(0, 0, 0, 8)
         column.setSpacing(0)
-        column.addWidget(panel)
         column.addStretch(1)
         following = next_step(key)
         if following is not None:
@@ -542,7 +450,9 @@ class WorkflowSteps(QtCore.QObject):
             row.addWidget(button)
             column.addLayout(row)
         scroll.setWidget(holder)
-        return scroll
+        self.pages[key] = scroll
+        self.stack.addWidget(scroll)
+        return column
 
     def _build_left_header(self):
         panel = self.window.series_panel
@@ -556,7 +466,7 @@ class WorkflowSteps(QtCore.QObject):
         if isinstance(panel, QtWidgets.QGroupBox):
             panel.setTitle("")
             panel.setProperty("pane", True)
-            _repolish(panel)
+            repolish(panel)
 
     # -- 手順の切り替え ------------------------------------------------------
     def _on_step_clicked(self, key: str):
@@ -598,9 +508,8 @@ class WorkflowSteps(QtCore.QObject):
             self.refresh()
 
         window._update_actions = update_actions
-        panel = window.series_panel
         for name in ("selection_changed", "roles_changed"):
-            signal = getattr(panel, name, None)
+            signal = getattr(window.series_panel, name, None)
             if signal is not None:
                 signal.connect(lambda *_: self.refresh())
         runner = getattr(window, "runner", None)
@@ -610,44 +519,36 @@ class WorkflowSteps(QtCore.QObject):
     def _on_busy_changed(self, busy: bool):
         self.load_panel.add_btn.setEnabled(not busy)
         if self.preview_btn is not None:
-            # 元コードはプレビューに切り替えると、処理中の仕事 (保存・結合・書出し) を
-            # 中断してしまう。処理中は切り替えさせない
+            # 元コードはプレビューに切り替えると処理中の仕事 (保存・結合・書出し) を
+            # 中断するので、処理中は切り替えさせない
             self.preview_btn.setEnabled(not busy)
 
     def refresh(self):
         window = self.window
         panel = window.series_panel
         entries = list(getattr(panel, "entries", []))
-        fixed = panel.by_role("fixed") if hasattr(panel, "by_role") else None
-        moving = panel.by_role("moving") if hasattr(panel, "by_role") else None
-        has_loaded = any(getattr(e, "loaded", False) for e in entries)
+        by_role = getattr(panel, "by_role", lambda _role: None)
+        fixed, moving = by_role("fixed"), by_role("moving")
         target = None
         if self.preview_mode and hasattr(window, "_export_target"):
             target = window._export_target()
-        self.reasons = step_reasons(has_loaded, fixed, moving, self.preview_mode,
-                                    window._why_disabled, target)
+        self.reasons = step_reasons(any(getattr(e, "loaded", False) for e in entries),
+                                    fixed, moving, self.preview_mode, window._why_disabled,
+                                    target)
         for key, button in self.buttons.items():
             reason = self.reasons[key]
             dimmed = bool(reason)
             if button.property("dimmed") != dimmed:
                 button.setIcon(dimmed_icon(key) if dimmed else step_icon(key))
-            _flag(button, "dimmed", dimmed)
-            tip = STEP_TIPS[key]
-            button.setToolTip(f"{reason}\n\n{tip}" if dimmed else tip)
+            set_flag(button, "dimmed", dimmed)
+            button.setToolTip(f"{reason}\n\n{STEP_TIPS[key]}" if dimmed else STEP_TIPS[key])
         for key, button in self.next_buttons.items():
-            following = next_step(key)
-            reason = self.reasons.get(following, "")
+            reason = self.reasons.get(next_step(key), "")
             button.setEnabled(not reason)
-            button.setToolTip(reason or STEP_TIPS[following])
+            button.setToolTip(reason or STEP_TIPS[next_step(key)])
         current = panel.current_entry() if hasattr(panel, "current_entry") else None
         self.load_panel.update_state(entries, current, fixed, moving)
         self._sync_preview_checked()
-
-    def _sync_preview_checked(self):
-        if self.preview_btn is not None and self.preview_btn.isChecked() != self.preview_mode:
-            self.preview_btn.blockSignals(True)
-            self.preview_btn.setChecked(self.preview_mode)
-            self.preview_btn.blockSignals(False)
 
     # -- 左右の畳み込み ------------------------------------------------------
     def _settings(self):
@@ -655,10 +556,9 @@ class WorkflowSteps(QtCore.QObject):
 
     def _restore_collapsed(self):
         st = self._settings()
-        if st is None:
-            return
-        self.set_left_collapsed(settings_bool(st.value(SETTINGS_LEFT, False)), save=False)
-        self.set_right_collapsed(settings_bool(st.value(SETTINGS_RIGHT, False)), save=False)
+        if st is not None:
+            self.set_left_collapsed(settings_bool(st.value(SETTINGS_LEFT, False)), save=False)
+            self.set_right_collapsed(settings_bool(st.value(SETTINGS_RIGHT, False)), save=False)
 
     def _set_collapsed(self, side: str, pane: QtWidgets.QWidget,
                        opener: QtWidgets.QToolButton, collapsed: bool, key: str, save: bool):
@@ -682,10 +582,9 @@ class WorkflowSteps(QtCore.QObject):
                 self.splitter.setSizes(sizes)
         opener.setVisible(collapsed)
         self._sync_undo_shortcuts()
-        if save:
-            st = self._settings()
-            if st is not None:
-                st.setValue(key, bool(collapsed))
+        st = self._settings() if save else None
+        if st is not None:
+            st.setValue(key, bool(collapsed))
 
     def set_left_collapsed(self, collapsed: bool, save: bool = True):
         self._set_collapsed("left", self.left, self.open_left_btn, collapsed,

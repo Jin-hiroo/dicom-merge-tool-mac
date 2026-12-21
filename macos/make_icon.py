@@ -1,12 +1,7 @@
-"""アプリアイコン (AppIcon.icns) を生成する。
+"""アプリアイコン (AppIcon.icns) を作る。``python macos/make_icon.py [出力フォルダ]``
 
-    python macos/make_icon.py [出力フォルダ]   # 既定: build/icon
-
-暗色の角丸正方形の上に、Fixed (アイボリー) と Moving (シアン) の CT スライスの
-束が重なって 1 つになる様子を描く。色は元コードの config.COLOR_FIXED /
-COLOR_MOVING に合わせている。
-
-.icns への変換には macOS の iconutil を使う。無い環境では PNG だけを書き出す。
+暗い角丸正方形の上に、Fixed (アイボリー) と Moving (シアン) の CT スライスの束が重なる絵。
+.icns への変換は macOS の iconutil を使い、無ければ PNG だけを書く。
 """
 from __future__ import annotations
 

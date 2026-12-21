@@ -1,9 +1,7 @@
 """Mac 版の見た目の仕上げ。元コードの DARK_QSS はそのまま使い、足りない所だけ補う。
 
-macOS 標準のスタイルは明るい外観のまま描くので、Fusion スタイルに替えて色の組
-(QPalette) を DARK_QSS に合わせ、スタイルシートを足す。チェックボックスや数値欄の印の
-画像は起動時に描いて ~/Library/Caches/head3Dv1/theme/ に置く (書けなければ印なし)。
-見た目は Fusion 360 の暗い外観にならう (青みの灰色 1 系統、見出しの帯、角の丸いボタン)。
+Fusion スタイルにし、色の組を DARK_QSS に合わせ、スタイルシートを足す。チェックボックスなどの
+印の画像は ~/Library/Caches/head3Dv1/theme/ に描く (書けなければ印なし)。
 """
 from __future__ import annotations
 

@@ -1,26 +1,11 @@
-"""head3Dv1.app のエントリポイント。
+"""head3Dv1.app のエントリポイント。元コード (upstream/) には手を入れず、次を差し替えて
+から ``app.main.main()`` を呼ぶ。
 
-元リポジトリ (upstream/) のコードには一切手を入れず、起動前に次の 3 点だけを
-macOS アプリ向けに差し替えてから ``app.main.main()`` を呼ぶ。
-
-1. 書込先
-   元コードは ``app/config.py`` の位置を基準に ``scratch/`` と ``sessions/`` を
-   作る。.app の中に数 GB の memmap を書くと署名が壊れ、/Applications や
-   App Translocation 下では書込自体ができないので、
-   ``~/Library/Application Support/head3Dv1/`` に移す。
-   ``app.core.session`` は import 時に ``config.PROJECT_ROOT`` から
-   ``SESSIONS_DIR`` を確定するため、**session が import される前に**
-   ``app.config`` の属性を差し替える必要がある (configure_paths)。
-
-2. ログ
-   元コードは stderr にしかログを出さず、Finder から起動すると何も残らない。
-   root logger に先にファイルハンドラを付けておく (以降の basicConfig は no-op)。
-
-3. メインウィンドウ
-   ``app.main`` が作るウィンドウを ``mac_window.MacMainWindow`` (元の MainWindow の
-   サブクラス) に替える。小さい画面でもはみ出さないようにし、アプリメニューに
-   「アップデートを確認…」を足し、macOS 標準のスタイルが描く白い部品を
-   暗い配色に揃える (mac_style.py)。
+1. 書込先: .app の中に書くと署名が壊れ、書けない場所もあるので
+   ~/Library/Application Support/head3Dv1/ へ移す。``app.core.session`` は import 時に
+   SESSIONS_DIR を決めるので、その前に行う (configure_paths)
+2. ログ: Finder から起動すると stderr は残らないので、ファイルにも書く
+3. メインウィンドウ: ``mac_window.MacMainWindow`` に替える
 
 ``--self-test`` / ``--self-test-update`` はビルドしたバンドルの検証用 (build.sh / CI から呼ぶ)。
 """

@@ -1,44 +1,13 @@
 """series_view.py / mac_controls.py: シリーズ一覧の表示切替・サムネイル・ボタンの出し方。"""
-import os
-import sys
-import tempfile
-from pathlib import Path
+import threading
 
 import numpy as np
-import pytest
+from PyQt5 import QtCore, QtGui, QtWidgets, sip
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "macos"))
-
-if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
-        and not os.environ.get("QT_QPA_PLATFORM"):
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-
-import launcher  # noqa: E402
-
-# 他のテストが先に済ませていれば (同じプロセスで 1 回しかできない) そのまま使う
-if "app.core.session" not in sys.modules:
-    launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
-
-from PyQt5 import QtCore, QtGui, QtWidgets  # noqa: E402
-
-from app.core.volume import Volume  # noqa: E402
-from app.ui.series_panel import ROLE_FIXED, ROLE_MOVING, SeriesEntry, SeriesPanel  # noqa: E402
-import mac_controls  # noqa: E402
-import series_view  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-
-
-@pytest.fixture
-def settings():
-    s = QtCore.QSettings("head3Dv1", "test-series-view")
-    s.clear()
-    yield s
-    s.clear()
+from app.core.volume import Volume
+from app.ui.series_panel import ROLE_FIXED, ROLE_MOVING, SeriesEntry, SeriesPanel
+import mac_controls
+import series_view
 
 
 def _volume(blocks, shape=(40, 40, 40), direction=None):
@@ -189,8 +158,8 @@ def test_double_click_loads_unloaded_series(qapp, settings):
     panel, view = _panel(settings, entries)
     requested = []
     panel.load_requested.connect(requested.append)
-    view._on_double_click(panel.list.item(0))
-    view._on_double_click(panel.list.item(1))
+    panel.list.itemDoubleClicked.emit(panel.list.item(0))
+    panel.list.itemDoubleClicked.emit(panel.list.item(1))
     assert requested == [1]
     panel.close()
 
@@ -333,3 +302,82 @@ def test_long_names_make_rows_and_cards_taller(qapp, settings):
     assert view.card_size().height() > card_h
     assert panel.list.gridSize() == view.card_size()
     panel.close()
+
+
+def test_queued_thumbnails_are_dropped_with_their_cache_and_on_quit(qapp):
+    started, gate = threading.Event(), threading.Event()
+    blocker = series_view._executor().submit(lambda: started.set() or gate.wait(10))
+    assert started.wait(30)                                     # 先の仕事で詰まらせる
+    try:
+        vol = _volume([(5, 35, 5, 35, 5, 35)])
+        owner = QtCore.QObject()
+        cache = series_view.ThumbnailCache(owner)
+        for threshold in (300, 301, 302):
+            cache.image(vol, threshold, (1, 0, 0))
+        jobs = list(cache._jobs)
+        del cache
+        sip.delete(owner)                                       # 一覧が消えた
+        assert len(jobs) == 3 and all(job.cancelled() for job in jobs)
+        cache = series_view.ThumbnailCache()
+        cache.image(vol, 300, (1, 0, 0))
+        jobs = list(cache._jobs)
+        QtCore.QTimer.singleShot(0, qapp.quit)
+        qapp.exec_()                                            # aboutToQuit
+        assert jobs[0].cancelled()
+    finally:
+        gate.set()
+    assert blocker.result() is True
+    assert not cache._pending                                   # 同じ一覧でまた作れる
+    assert cache.image(vol, 300, (1, 0, 0)) is None and cache.wait()
+    qapp.processEvents()
+    assert not cache.image(vol, 300, (1, 0, 0)).isNull()
+
+
+def test_late_thumbnail_goes_only_to_the_request_that_made_it(qapp):
+    # 計算中に一覧から消えたボリュームの結果は、同じ key で頼み直した分に入れない
+    # (消えたボリュームの id を新しいボリュームが使い回すと key が同じになる)
+    started, gate = threading.Event(), threading.Event()
+    blocker = series_view._executor().submit(lambda: started.set() or gate.wait(10))
+    assert started.wait(30)
+    try:
+        vol = _volume([(5, 35, 5, 35, 5, 35)])
+        cache = series_view.ThumbnailCache()
+        cache.image(vol, 300, (1, 0, 0))
+        key, (_, _, first) = next(iter(cache._pending.items()))
+        cache.forget_except([])                                 # 一覧から消えた
+        cache.image(vol, 300, (1, 0, 0))                        # 同じ key で頼み直す
+        second = cache._pending[key][2]
+        assert second != first
+        cache._on_relay(first, key, None)                       # 前の分が遅れて届く
+        assert cache._pending[key][2] == second and key not in cache._shades
+    finally:
+        gate.set()
+    assert blocker.result() is True
+    assert cache.wait()
+    qapp.processEvents()
+    assert not cache._pending
+    assert not cache.image(vol, 300, (1, 0, 0)).isNull()
+
+
+def test_wrap_cache_tells_letter_spacing_apart(qapp):
+    font = QtGui.QFont(qapp.font())
+    text = "CT シリーズ 頭部から頸部まで 造影あり 2 回目"
+    width = QtGui.QFontMetrics(font).horizontalAdvance(text) // 2 + 8
+    plain = series_view.wrap_text(text, font, width)
+    wide = QtGui.QFont(font)
+    wide.setLetterSpacing(QtGui.QFont.AbsoluteSpacing, 5)
+    spaced = series_view.wrap_text(text, wide, width)
+    series_view._WRAPPED.clear()
+    assert spaced == series_view.wrap_text(text, wide, width) and len(spaced) > len(plain)
+
+
+def test_wrap_cache_tells_font_families_apart(qapp):
+    arial, courier = QtGui.QFont(), QtGui.QFont()
+    for font, family in ((arial, "Arial"), (courier, "Courier New")):
+        font.setFamilies([family])
+        font.setPixelSize(16)
+    text = "i" * 30
+    series_view.wrap_text(text, arial, 125)
+    cached = series_view.wrap_text(text, courier, 125)
+    assert cached == list(series_view._wrap(text, courier, 125, series_view.MAX_LINES))
+    assert series_view.font_key(arial) != series_view.font_key(courier)

@@ -128,13 +128,13 @@ def test_canvas_plane_mapping():
 # ---------------------------------------------------------------------------
 # 画面
 # ---------------------------------------------------------------------------
-def _sphere(radius=50.0, center=(0, 0, 0)):
+def _sphere(radius=50.0, center=(0, 0, 0), res=48):
     import vtk
     src = vtk.vtkSphereSource()
     src.SetRadius(radius)
     src.SetCenter(*center)
-    src.SetThetaResolution(48)
-    src.SetPhiResolution(48)
+    src.SetThetaResolution(res)
+    src.SetPhiResolution(res)
     src.Update()
     return src.GetOutput()
 
@@ -181,70 +181,124 @@ def _click(window, xy):
 
 def test_installed_with_menu_and_buttons(qapp, scope):
     window = _window(qapp)
-    m = window.measure
-    assert m is not None and m.tool2d is not None
+    m, tool = window.measure, window.measure.tool3d
     menus = {a.text(): a.menu() for a in window.menuBar().actions() if a.menu()}
-    assert "表示" in menus
     texts = [a.text() for a in menus["表示"].actions()]
-    assert "距離を測る" in texts and "名前付きビュー" in texts
+    assert m.tool2d is not None and "距離を測る" in texts and "名前付きビュー" in texts
     assert m.action.shortcut().toString() == "M"
-    # ボタンはキューブの真下
-    m.tool3d._sync()
-    bx0, by0, bx1, by1 = m.tool3d.buttons.GetViewport()
+    tool._sync()
+    bx0, by0, bx1, by1 = tool.buttons.GetViewport()
     cx0, cy0, cx1, cy1 = window.view_cube.renderer.GetViewport()
-    assert by1 <= cy0 and bx0 >= cx0 - 1e-6 and bx1 <= cx1 + 1e-6
+    assert by1 <= cy0 and bx0 >= cx0 - 1e-6 and bx1 <= cx1 + 1e-6       # キューブの真下
+    w, h = tool.window.GetSize()
+    at = lambda f: (int((bx0 + (bx1 - bx0) * f) * w), int((by0 + by1) / 2 * h))  # noqa: E731
+    assert [tool.button_at(*at(f)) for f in (0.2, 0.5, 0.8)] == [MEASURE, None, VIEWS]
+    _click(window, at(0.2))
+    assert tool.style.GetState() == 0
+    qapp.processEvents()                                    # ボタンはイベントの後で動く
+    assert m.action.isChecked() and tool.active
+    _click(window, at(0.2))
+    qapp.processEvents()
+    assert not m.action.isChecked()
+    _click(window, at(0.2))
+    assert tool._button_timer.isActive()
     _close(window)
+    qapp.processEvents()                                    # 閉じた後に消えたアクションに触れない
 
 
 def test_two_clicks_measure_distance_on_surface(qapp, scope):
     window = _window(qapp)
-    m = window.measure
-    tool = m.tool3d
+    m, tool = window.measure, window.measure.tool3d
     m.action.setChecked(True)
     assert tool.active and m.escape.isEnabled()
-
     # 正面から見た球の、左右の端の近く (y は手前側の面)
-    a = _display(tool, (-30, -40, 0))
-    b = _display(tool, (30, -40, 0))
-    _click(window, a)
-    assert tool.pending is not None and tool.style.GetState() == 0     # 回転は始まらない
-    _click(window, b)
+    _click(window, _display(tool, (-30, -40, 0)))
+    assert tool.pending is not None and m.clear_action.isEnabled()
+    assert tool.style.GetState() == 0                                   # 回転は始まらない
+    _click(window, _display(tool, (30, -40, 0)))
     assert tool.pending is None and len(tool.measurements) == 1
     pa, pb = (p.position(window.viewer3d.renderer) for p in tool.measurements[0])
     assert np.linalg.norm(pa) == pytest.approx(50.0, abs=0.5)          # 球の表面
     assert abs(pa[0] - pb[0]) == pytest.approx(60.0, abs=1.0)
-    assert m.clear_action.isEnabled()
     tool._sync()
     assert tool._labels[0].GetVisibility()
-
-    # 空をクリックしても点は置かない
-    _click(window, (5, 5))
+    _click(window, (5, 5))                                  # 空をクリックしても点は置かない
     assert tool.pending is None and len(tool.measurements) == 1
+
+    # 隠れている (別のシリーズのプレビュー中など) 間は、計測を残して描かない
+    window.viewer3d.set_visible("fixed", False)
+    tool._sync()
+    assert len(tool.measurements) == 1 and tool._lines.GetNumberOfCells() == 0
+    assert not any(label.GetVisibility() for label in tool._labels)
+    window.viewer3d.set_visible("fixed", True)
+    tool._sync()
+    assert tool._labels[0].GetVisibility()
 
     # Esc (計測を終える) ですべて消える
     m.escape.activated.emit()
     assert not tool.active and not m.action.isChecked()
     assert tool.measurements == [] and not m.clear_action.isEnabled()
+
+    # サーフェスを消す (別のシリーズに替えるときと同じ) と、計測も消える
+    m.action.setChecked(True)
+    for xyz in ((-30, -40, 0), (30, -40, 0), (0, -40, 20)):
+        _click(window, _display(tool, xyz))
+    assert len(tool.measurements) == 1 and tool.pending is not None
+    window.viewer3d.clear()
+    assert tool.measurements == [] and tool.pending is None and tool._locators == {}
+    assert not m.clear_action.isEnabled()
+    assert not any(label.GetVisibility() for label in tool._labels)
+    _close(window)
+
+
+def test_small_mesh_picks_like_the_plain_picker(qapp, scope):
+    """小さなメッシュは索引なしで拾う (索引を使うと、端やその近くで当たり方が変わる)。"""
+    import vtk
+    window = _window(qapp)
+    viewer, tool = window.viewer3d, window.measure.tool3d
+    viewer.set_surface("fixed", _sphere(10.0, res=12))                 # 240 面
+    viewer.interactor.resize(600, 600)
+    viewer.interactor.GetRenderWindow().SetSize(600, 600)
+    cam = viewer.renderer.GetActiveCamera()
+    cam.ParallelProjectionOn()
+    cam.SetFocalPoint(0, 0, 0)
+    cam.SetPosition(0, 0, 100)
+    cam.SetViewUp(0, 1, 0)
+    cam.SetParallelScale(15)
+    viewer.renderer.ResetCameraClippingRange()
+    viewer.interactor.GetRenderWindow().Render()
+    plain = vtk.vtkCellPicker()
+    plain.SetTolerance(0.0005)
+    plain.PickFromListOn()
+    plain.AddPickList(viewer._actors["fixed"])
+    for xy in ((498, 300), (394, 462)):                                 # 端と、端の近く
+        assert plain.Pick(*xy, 0, viewer.renderer)
+        hit = tool.pick(*xy)
+        assert hit is not None and np.allclose(hit.world, plain.GetPickPosition(), atol=1e-9)
     _close(window)
 
 
 def test_drag_still_rotates_while_measuring(qapp, scope):
     window = _window(qapp)
-    m = window.measure
-    tool = m.tool3d
-    m.action.setChecked(True)
+    tool = window.measure.tool3d
+    window.measure.action.setChecked(True)
     cam = window.viewer3d.renderer.GetActiveCamera()
-    before = cam.GetPosition()
+    for moves in ((30, 60), (70,)):                         # 移動が 1 回だけでも回る
+        before = cam.GetPosition()
+        x, y = _display(tool, (0, -40, 0))
+        _send(window, "LeftButtonPressEvent", x, y)
+        assert tool.style.GetState() == 0
+        for dx in moves:
+            _send(window, "MouseMoveEvent", x + dx, y)
+            assert tool.style.GetState() != 0               # ドラッグで回転が始まった
+        _send(window, "LeftButtonReleaseEvent", x + moves[-1], y)
+        assert tool.style.GetState() == 0 and tool.pending is None
+        assert not np.allclose(cam.GetPosition(), before)
+    # 移動イベントなしに離れた場所で離しても、点は置かない
     x, y = _display(tool, (0, -40, 0))
     _send(window, "LeftButtonPressEvent", x, y)
-    assert tool.style.GetState() == 0
-    _send(window, "MouseMoveEvent", x + 30, y)
-    assert tool.style.GetState() != 0                       # ドラッグで回転が始まった
-    _send(window, "MouseMoveEvent", x + 60, y)
-    _send(window, "LeftButtonReleaseEvent", x + 60, y)
-    assert tool.style.GetState() == 0
+    _send(window, "LeftButtonReleaseEvent", x + 40, y)
     assert tool.pending is None and tool.measurements == []
-    assert not np.allclose(cam.GetPosition(), before)
     _close(window)
 
 
@@ -270,27 +324,6 @@ def test_clicks_pass_through_when_not_measuring_and_on_cube(qapp, scope):
     _send(window, "LeftButtonReleaseEvent", int(x), int(y))
     assert cube._anim is not None
     cube.stop()
-    _close(window)
-
-
-def test_measure_button_toggles(qapp, scope):
-    window = _window(qapp)
-    m = window.measure
-    tool = m.tool3d
-    tool._sync()
-    x0, y0, x1, y1 = tool.buttons.GetViewport()
-    w, h = tool.window.GetSize()
-    x = int((x0 + (x1 - x0) * 0.2) * w)
-    y = int((y0 + y1) / 2 * h)
-    assert tool.button_at(x, y) == MEASURE
-    assert tool.button_at(int((x0 + (x1 - x0) * 0.8) * w), y) == VIEWS
-    _click(window, (x, y))
-    assert tool.style.GetState() == 0
-    qapp.processEvents()                                    # ボタンはイベントの後で動く
-    assert m.action.isChecked() and tool.active
-    _click(window, (x, y))
-    qapp.processEvents()
-    assert not m.action.isChecked()
     _close(window)
 
 
@@ -352,11 +385,26 @@ def test_named_views_fly_persist_and_session(qapp, scope):
     window._apply_settings(settings, include_transform=True)
     assert [v["name"] for v in m.views] == ["正面", "斜め"]
 
-    # メニュー
+    # メニュー (開くたびに作り直しても、下のメニューは増えない)
     menu = QtWidgets.QMenu()
-    m.populate(menu)
+    for _ in range(10):
+        m.populate(menu)
+    qapp.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
     texts = [a.text() for a in menu.actions()]
     assert texts[0] == "現在の視点を保存…" and "正面" in texts and "削除" in texts
+    assert len(menu.findChildren(QtWidgets.QMenu, options=QtCore.Qt.FindDirectChildrenOnly)) == 1
+
+    # 移る途中で押すと止まる。閉じると監視とタイマーを外す
+    cam.Azimuth(90)
+    m.go("正面")
+    _send(window, "RightButtonPressEvent", 40, 40)
+    _send(window, "RightButtonReleaseEvent", 40, 40)
+    assert m.tool3d._flight is None and not m.tool3d.timer.isActive()
+    m.go("正面")
+    tool = m.tool3d
+    window.close()
+    assert not tool.timer.isActive() and not tool.style.HasObserver("LeftButtonPressEvent")
+    assert not tool.window.HasRenderer(tool.overlay)
     _close(window)
 
     # 次に開いたときも残っている
@@ -365,70 +413,78 @@ def test_named_views_fly_persist_and_session(qapp, scope):
     _close(window)
 
 
-def test_press_during_flight_stops_it(qapp, scope):
-    window = _window(qapp)
-    m = window.measure
-    m.save_view("正面")
-    window.viewer3d.renderer.GetActiveCamera().Azimuth(90)
-    m.go("正面")
-    _send(window, "RightButtonPressEvent", 40, 40)
-    _send(window, "RightButtonReleaseEvent", 40, 40)
-    assert m.tool3d._flight is None and not m.tool3d.timer.isActive()
-    _close(window)
-
-
-def test_slice_measure_in_mm(qapp, scope):
+def _volume(spacing):
     from app.core.volume import Volume
+    return Volume(np.full((40, 40, 40), 1000, np.int16), (spacing,) * 3, (0.0, 0.0, 0.0),
+                  np.eye(3))
+
+
+def _length(meas):
+    return np.hypot(meas["b"][0] - meas["a"][0], meas["b"][1] - meas["a"][1])
+
+
+def test_slice_measure_in_mm_on_the_shown_image(qapp, scope, monkeypatch):
+    from app.core import resample
     window = _window(qapp)
-    m = window.measure
-    tool = m.tool2d
-    n = 40
-    arr = np.full((n, n, n), 1000, np.int16)
-    vol = Volume(arr, (2.0, 2.0, 2.0), (0.0, 0.0, 0.0), np.eye(3))
-    window.viewer2d.set_volumes(vol, None, 300)
-    window.viewer2d.tabs.setCurrentIndex(0)                  # Axial (z 軸)
+    m, tool, viewer2d = window.measure, window.measure.tool2d, window.viewer2d
+    vol = _volume(2.0)
+    viewer2d.set_volumes(vol, None, 300)
+    viewer2d.tabs.setCurrentIndex(0)                         # Axial (z 軸)
     qapp.processEvents()
-    canvas = window.viewer2d._canvases[2]
+    canvas = viewer2d._canvases[2]
     rect = tool.image_rect(canvas)
     assert rect is not None and rect.width() > 0
 
     m.action.setChecked(True)
     # 画像の幅は 78 mm (0..78 の画素の中心)。左端から右端まで測ると 78 mm
-    w = canvas._pixmap.width()
-    left = QtCore.QPointF(rect.x() + rect.width() * 0.5 / w, rect.center().y())
-    right = QtCore.QPointF(rect.x() + rect.width() * (1 - 0.5 / w), rect.center().y())
-    assert tool.click(2, left) and tool.pending is not None
-    assert tool.click(2, right) and len(tool.measurements) == 1
-    meas = tool.measurements[0]
-    assert np.hypot(meas["b"][0] - meas["a"][0], meas["b"][1] - meas["a"][1]) \
-        == pytest.approx(78.0, abs=1e-6)
+    w, y = canvas._pixmap.width(), rect.center().y()
+    assert tool.click(2, QtCore.QPointF(rect.x() + rect.width() * 0.5 / w, y))
+    assert tool.pending is not None
+    assert tool.click(2, QtCore.QPointF(rect.x() + rect.width() * (1 - 0.5 / w), y))
+    assert len(tool.measurements) == 1
+    assert _length(tool.measurements[0]) == pytest.approx(78.0, abs=1e-6)
     assert m.clear_action.isEnabled()
-    # 画像の外のクリックは無視
-    assert not tool.click(2, QtCore.QPointF(rect.x() - 5, rect.y() - 5))
+    assert not tool.click(2, QtCore.QPointF(rect.x() - 5, rect.y() - 5))   # 画像の外は無視
+    tool.overlays[2].grab()                                  # 描ける (例外を出さない)
+    viewer2d.set_volumes(vol, None, 400)                     # 同じボリュームの描き直しでは残る
+    assert len(tool.measurements) == 1
 
-    # 描ける (例外を出さない)
-    tool.overlays[2].grab()
-
-    # 別の断面に動かすと出さない (計測は残る)
-    window.viewer2d._sliders[2].setValue(80)
-    info = tool.slice_info(2)
-    assert abs(info[0] - meas["position"]) > 1
+    # 別の断面に動かすと出さない (計測は残る)。計測をやめると消える
+    slider = viewer2d._sliders[2]
+    start = slider.value()
+    slider.setValue(80)
+    assert abs(tool.slice_info(2)[0] - tool.measurements[0]["position"]) > 1
     m.action.setChecked(False)
-    assert tool.measurements == []
-    _close(window)
+    assert tool.measurements == [] and tool.pending is None
+    slider.setValue(start)
+    m.action.setChecked(True)
+    assert tool.click(2, rect.center())
+    assert tool.click(2, QtCore.QPointF(rect.center().x() + 20, rect.center().y()))
+    assert len(tool.measurements) == 1
 
+    # Moving だけにすると元コードは描き直さない (前の画像が残る)。
+    # 計測は消え、残った古い画像では測らない (倍の大きさのボリュームの範囲で測らない)
+    viewer2d.set_volumes(None, _volume(4.0), 300)
+    assert tool.measurements == [] and tool.pending is None
+    assert tool.slice_info(2) is None and not tool.click(2, rect.center())
 
-def test_close_detaches(qapp, scope):
-    window = _window(qapp)
-    tool = window.measure.tool3d
-    m = window.measure
-    m.save_view("正面")
-    window.viewer3d.renderer.GetActiveCamera().Azimuth(90)
-    m.go("正面")
-    window.close()
-    assert not tool.timer.isActive()
-    assert not tool.style.HasObserver("LeftButtonPressEvent")
-    assert not tool.window.HasRenderer(tool.overlay)
+    # 別のボリュームに替えたが描き直しに失敗した: 前の画像が残るが、測れない
+    viewer2d.set_volumes(vol, None, 300)
+    assert tool.slice_info(2) is not None
+
+    def broken(*_a, **_k):
+        raise RuntimeError("sampling failed")
+    monkeypatch.setattr(resample, "sample_plane", broken)
+    viewer2d.set_volumes(_volume(4.0), None, 300)
+    assert tool.slice_info(2) is None
+    assert not tool.click(2, rect.center()) and tool.pending is None
+    # 描き直せたら、また測れる
+    monkeypatch.undo()
+    monkeypatch.setenv("HEAD3DV1_SETTINGS_SCOPE", SCOPE)
+    viewer2d.refresh()
+    assert tool.slice_info(2) is not None and tool.click(2, rect.center())
+    viewer2d.clear()
+    assert tool.slice_info(2) is None
     _close(window)
 
 
@@ -438,9 +494,6 @@ def test_install_without_viewer_returns_none(qapp):
     assert measure.install_measure(Dummy()) is None
 
 
-# ---------------------------------------------------------------------------
-# レビューで見つかった問題の確かめ
-# ---------------------------------------------------------------------------
 def test_clean_camera_rejects_bad_numbers():
     from measure import clean_camera
     good = _cam((0, -1, 0))
@@ -450,175 +503,6 @@ def test_clean_camera_rejects_bad_numbers():
                      ("parallel_scale", 10 ** 400)):           # float にすると桁あふれ
         assert clean_camera({**good, key: bad}) is None, (key, bad)
     assert clean_camera({**good, "position": [10 ** 400, 0, 0]}) is None
-
-
-def test_gap_between_buttons_is_not_a_button(qapp, scope):
-    window = _window(qapp)
-    tool = window.measure.tool3d
-    tool._sync()
-    x0, y0, x1, y1 = tool.buttons.GetViewport()
-    w, h = tool.window.GetSize()
-    y = int((y0 + y1) / 2 * h)
-    assert tool.button_at(int((x0 + x1) / 2 * w), y) is None
-    _close(window)
-
-
-def test_first_point_enables_clear_and_removed_surface_drops_it(qapp, scope):
-    window = _window(qapp)
-    m = window.measure
-    tool = m.tool3d
-    m.action.setChecked(True)
-    _click(window, _display(tool, (-30, -40, 0)))
-    assert tool.pending is not None and m.clear_action.isEnabled()
-    _click(window, _display(tool, (30, -40, 0)))
-    _click(window, _display(tool, (0, -40, 20)))
-    assert len(tool.measurements) == 1 and tool.pending is not None
-
-    # サーフェスを消す (別のシリーズに替えるときと同じ) と、計測も消える
-    window.viewer3d.clear()
-    assert tool.measurements == [] and tool.pending is None
-    assert not m.clear_action.isEnabled()
-    assert tool._locators == {}
-    assert not any(label.GetVisibility() for label in tool._labels)
-    _close(window)
-
-
-def test_drag_with_one_move_rotates_and_displaced_release_is_no_click(qapp, scope):
-    window = _window(qapp)
-    m = window.measure
-    tool = m.tool3d
-    m.action.setChecked(True)
-    cam = window.viewer3d.renderer.GetActiveCamera()
-    before = cam.GetPosition()
-    x, y = _display(tool, (0, -40, 0))
-    _send(window, "LeftButtonPressEvent", x, y)
-    _send(window, "MouseMoveEvent", x + 70, y)               # 移動は 1 回だけ
-    assert tool.style.GetState() != 0
-    _send(window, "LeftButtonReleaseEvent", x + 70, y)
-    assert not np.allclose(cam.GetPosition(), before)
-    assert tool.pending is None
-
-    # 移動イベントなしに離れた場所で離しても、点は置かない
-    x, y = _display(tool, (0, -40, 0))
-    _send(window, "LeftButtonPressEvent", x, y)
-    _send(window, "LeftButtonReleaseEvent", x + 40, y)
-    assert tool.pending is None and tool.measurements == []
-    _close(window)
-
-
-def test_queued_button_does_not_fire_after_close(qapp, scope):
-    window = _window(qapp)
-    tool = window.measure.tool3d
-    tool._sync()
-    x0, y0, x1, y1 = tool.buttons.GetViewport()
-    w, h = tool.window.GetSize()
-    _click(window, (int((x0 + (x1 - x0) * 0.2) * w), int((y0 + y1) / 2 * h)))
-    assert tool._button_timer.isActive()
-    _close(window)
-    qapp.processEvents()                                    # 消えたアクションに触れない
-
-
-def test_views_menu_refresh_does_not_pile_up_submenus(qapp, scope):
-    window = _window(qapp)
-    m = window.measure
-    m.save_view("正面")
-    menu = QtWidgets.QMenu()
-    for _ in range(10):
-        m.populate(menu)
-    qapp.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
-    subs = menu.findChildren(QtWidgets.QMenu, options=QtCore.Qt.FindDirectChildrenOnly)
-    assert len(subs) == 1
-    menu.deleteLater()
-    _close(window)
-
-
-def test_slice_geometry_follows_the_shown_image(qapp, scope):
-    from app.core.volume import Volume
-    window = _window(qapp)
-    m = window.measure
-    tool = m.tool2d
-    viewer2d = window.viewer2d
-    vol = Volume(np.full((40, 40, 40), 1000, np.int16), (2.0, 2.0, 2.0), (0.0, 0.0, 0.0),
-                 np.eye(3))
-    viewer2d.set_volumes(vol, None, 300)
-    viewer2d.tabs.setCurrentIndex(0)
-    qapp.processEvents()
-    before = tool.slice_info(2)
-    assert before is not None
-    m.action.setChecked(True)
-    rect = tool.image_rect(viewer2d._canvases[2])
-    tool.click(2, rect.center())
-    tool.click(2, QtCore.QPointF(rect.center().x() + 20, rect.center().y()))
-    assert len(tool.measurements) == 1
-
-    # 同じボリュームで描き直しても計測は残る
-    viewer2d.set_volumes(vol, None, 400)
-    assert len(tool.measurements) == 1
-
-    # Moving だけにすると元コードは描き直さない (前の画像が残る)。
-    # 計測は消え、残った古い画像では測らない (倍の大きさのボリュームの範囲で測らない)
-    big = Volume(np.full((40, 40, 40), 1000, np.int16), (4.0, 4.0, 4.0), (0.0, 0.0, 0.0),
-                 np.eye(3))
-    viewer2d.set_volumes(None, big, 300)
-    assert tool.measurements == [] and tool.pending is None
-    assert tool.slice_info(2) is None
-    assert not tool.click(2, rect.center())
-
-    viewer2d.clear()
-    assert tool.slice_info(2) is None
-    _close(window)
-
-
-def test_hidden_surface_keeps_measurement_but_does_not_draw_it(qapp, scope):
-    window = _window(qapp)
-    m = window.measure
-    tool = m.tool3d
-    m.action.setChecked(True)
-    _click(window, _display(tool, (-30, -40, 0)))
-    _click(window, _display(tool, (30, -40, 0)))
-    assert len(tool.measurements) == 1
-    window.viewer3d.set_visible("fixed", False)            # 別のシリーズのプレビュー中など
-    tool._sync()
-    assert len(tool.measurements) == 1
-    assert not any(label.GetVisibility() for label in tool._labels)
-    assert tool._lines.GetNumberOfCells() == 0
-    window.viewer3d.set_visible("fixed", True)
-    tool._sync()
-    assert tool._labels[0].GetVisibility()
-    _close(window)
-
-
-def test_stale_slice_image_is_not_measured(qapp, scope, monkeypatch):
-    from app.core import resample
-    from app.core.volume import Volume
-    window = _window(qapp)
-    m = window.measure
-    tool = m.tool2d
-    viewer2d = window.viewer2d
-    make = lambda s: Volume(np.full((40, 40, 40), 1000, np.int16), (s, s, s),  # noqa: E731
-                            (0.0, 0.0, 0.0), np.eye(3))
-    viewer2d.set_volumes(make(2.0), None, 300)
-    viewer2d.tabs.setCurrentIndex(0)
-    qapp.processEvents()
-    m.action.setChecked(True)
-    rect = tool.image_rect(viewer2d._canvases[2])
-    assert tool.slice_info(2) is not None
-
-    # 別のボリュームに替えたが描き直しに失敗した: 前の画像が残るが、測れない
-    def broken(*_a, **_k):
-        raise RuntimeError("sampling failed")
-    monkeypatch.setattr(resample, "sample_plane", broken)
-    viewer2d.set_volumes(make(4.0), None, 300)
-    assert tool.slice_info(2) is None
-    assert not tool.click(2, rect.center()) and tool.pending is None
-
-    # 描き直せたら、また測れる
-    monkeypatch.undo()
-    monkeypatch.setenv("HEAD3DV1_SETTINGS_SCOPE", SCOPE)
-    viewer2d.refresh()
-    assert tool.slice_info(2) is not None
-    assert tool.click(2, rect.center())
-    _close(window)
 
 
 def test_named_view_edits_mark_the_document_modified(qapp, scope):
@@ -722,14 +606,9 @@ def test_quad_slices_measure_with_their_own_geometry(qapp, scope):
     m.escape.activated.emit()
     assert tool.measurements == [] and tool.pending is None
     assert not m.clear_action.isEnabled()
-    _close(window)
 
-
-def test_quad_measurements_carry_across_layouts_and_clear(qapp, scope):
-    """計測は断面の mm で持つので、レイアウトを替えても同じ断面のキャンバスに出る。"""
-    window, layouts = _quad_window(qapp)
-    m = window.measure
-    tool = m.tool2d
+    # 計測は断面の mm で持つので、3D + 断面に戻すと元の viewer2d の Axial が同じ断面を出し、
+    # 計測もそこに出る
     m.action.setChecked(True)
     key = ("quad", 2)
     rect = tool.image_rect(_quad_canvas(layouts, 2))
@@ -737,16 +616,13 @@ def test_quad_measurements_carry_across_layouts_and_clear(qapp, scope):
     tool.click(key, QtCore.QPointF(rect.center().x() + 10, rect.center().y()))
     assert len(tool.measurements) == 1
     meas = tool.measurements[0]
-
-    # 3D + 断面に戻すと、元の viewer2d の Axial が同じ断面を出し、計測もそこに出る
     layouts.set_layout("split")
     window.viewer2d.tabs.setCurrentIndex(0)
     qapp.processEvents()
     assert len(tool.measurements) == 1
     info = tool.slice_info(2)
     assert info is not None and abs(info[0] - meas["position"]) <= measure.POSITION_TOL
-    a = tool.to_canvas(2, meas["a"])
-    b = tool.to_canvas(2, meas["b"])
+    a, b = tool.to_canvas(2, meas["a"]), tool.to_canvas(2, meas["b"])
     assert a is not None and b is not None and b.x() > a.x()
 
     # 4 分割で 1 点目だけ置き、「計測を消す」でどれも消える
@@ -755,22 +631,11 @@ def test_quad_measurements_carry_across_layouts_and_clear(qapp, scope):
     assert tool.pending is not None
     m.clear_action.trigger()
     assert tool.measurements == [] and tool.pending is None
-    _close(window)
 
-
-def test_quad_volume_change_clears_and_waits_for_new_image(qapp, scope):
-    """別のボリュームに替えたら、4 分割の断面も新しい画像が来るまで測れない。"""
-    from app.core.volume import Volume
-    window, layouts = _quad_window(qapp)
-    tool = window.measure.tool2d
-    window.measure.action.setChecked(True)
-    key = ("quad", 2)
-    rect = tool.image_rect(_quad_canvas(layouts, 2))
+    # 別のボリュームに替えたら、描いていない 4 分割の断面も新しい画像が来るまで測れない
     tool.click(key, rect.center())
-    layouts.set_layout("split")                               # 4 分割は描かなくなる
-    other = Volume(np.full((40, 40, 40), 1000, np.int16), (4.0, 4.0, 4.0), (0.0, 0.0, 0.0),
-                   np.eye(3))
-    window.viewer2d.set_volumes(other, None, 300)
+    layouts.set_layout("split")
+    window.viewer2d.set_volumes(_volume(4.0), None, 300)
     assert tool.pending is None
     assert tool.slice_info(key) is None                       # 前のボリュームの絵が残っている
     assert not tool.click(key, rect.center())

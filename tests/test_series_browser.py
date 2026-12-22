@@ -1,44 +1,14 @@
 """series_browser.py: 結合結果が元のシリーズを含む木、目のアイコン、結合の元の記録。"""
-import os
-import sys
-import tempfile
-from pathlib import Path
-
 import numpy as np
 import pytest
+from PyQt5 import QtCore, QtGui, QtTest, QtWidgets
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "macos"))
-
-if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
-        and not os.environ.get("QT_QPA_PLATFORM"):
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
-
-import launcher  # noqa: E402
-
-if "app.core.session" not in sys.modules:
-    launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
-
-from PyQt5 import QtCore, QtGui, QtTest, QtWidgets  # noqa: E402
-
-from app.core import session  # noqa: E402
-from app.core.volume import Volume  # noqa: E402
-from app.ui.series_panel import ROLE_FIXED, ROLE_MOVING, SeriesEntry, SeriesPanel  # noqa: E402
-import series_browser as sb  # noqa: E402
-import series_view  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-
-
-@pytest.fixture
-def settings():
-    s = QtCore.QSettings("head3Dv1", "test-series-browser")
-    s.clear()
-    yield s
-    s.clear()
+from app.core import session
+from app.core.volume import Volume
+from app.ui.series_panel import (ROLE_FIXED, ROLE_MOVING, SeriesEntry, SeriesPanel,
+                                 color_for_key)
+import series_browser as sb
+import series_view
 
 
 def _vol(path=None):
@@ -671,3 +641,17 @@ def test_main_window_browser_tree_keeps_arrow_keys(qapp, monkeypatch):
     finally:
         window._meshes = {}
         window.close()
+
+
+def test_tree_without_callbacks_uses_upstream_color_and_preview(qapp, settings):
+    panel = SeriesPanel()
+    panel.add_entries(_example())
+    tree = sb.BrowserTree(panel, settings=settings)
+    tree.rebuild()
+    tree.resize(300, 400)
+    assert not tree.grab().isNull()                             # 行を測って描ける
+    entry = panel.entries[0]
+    assert tuple(tree.color(entry)) == tuple(color_for_key(entry, panel.display_key(entry)))
+    assert not tree.is_previewed(entry)
+    panel._preview_entry = entry
+    assert tree.is_previewed(entry)

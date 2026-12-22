@@ -1,50 +1,20 @@
 """Mac 版の見た目の仕上げ。元コードの DARK_QSS はそのまま使い、足りない所だけ補う。
 
-元コードの DARK_QSS は背景・ボタン・入力欄の色だけを決めていて、残りは
-macOS 標準のスタイルが描く。標準のスタイルは明るい外観のままなので、暗い画面に
-次のような白い部品が混ざっていた。
-
-- シリーズ一覧の 1 行おきの行 (setAlternatingRowColors の色が白)
-- 2D 断面のタブの枠、スクロールバー、数値欄の上下ボタン
-
-Qt に付属の Fusion スタイルに替え、色の組 (QPalette) を DARK_QSS に合わせると、
-スタイルシートで決めていない部品も暗い色で描かれる。Fusion はどの OS でも同じに
-描くので、見た目を macOS 以外でも確かめられる。メニューバーとファイル選択の
-ダイアログは引き続き macOS 標準のものが使われる。
-
-そのうえで、スタイルシートに次を足す。
-
-- スクロールバー、タブ、ツールチップ、ポップアップメニューを暗い配色に
-- チェックボックスの枠と数値欄・選択欄の矢印 (Fusion のままでは暗い背景に埋もれる)。
-  印の画像は起動時に描いて ~/Library/Caches/head3Dv1/theme/ に置く。
-  書けなければ印なしで続ける (チェックの有無は塗りの色で分かる)
-- 入力欄にフォーカスがあるときの枠の色、ボタンを押したときの色
-- 作業の区切りになるボタン (結合を実行・書き出し) を強調色に
-- 取り消しにくい操作のボタン (danger プロパティ) を赤い文字に、
-  切替ボタン (segment プロパティ) を 1 つながりの見た目に
-- 畳んだ「書出しの詳細設定」の空の枠を消す
-
-さらに、古い業務アプリのように見えないよう全体を今風に整える。
-
-- 文字はひと回り大きい 13px。macOS ではシステムの字 (英数字は San Francisco、
-  日本語はヒラギノ角ゴ) をそのまま使い、なめらかに描くよう指定する。
-  macOS 以外 (開発中の確認) では MS UI Gothic のような粗い字を避けて、
-  Segoe UI / 游ゴシック UI などを使う
-- 枠 (グループボックス) は線で囲まず、Fusion 360 のパネルのように見出しの帯
-  (地より少し明るい帯に太字の見出し) と余白で区切る。入れ子の枠も線で囲まず、
-  細い区切り線と見出しだけにする。手順タブ (workflow_steps.py) の右のパネルに
-  入れた枠は pane プロパティを付け、帯を出さない (見出しはパネルの上の帯が出す)
-- 色は落ち着いた青みの灰色 1 系統 (Fusion 360 の暗い外観に近い #2b3039 前後)。
-  強調色 (ACCENT) は選択と主なボタンにだけ使う。3D ビューの背景も同じ系統にして、
-  ビューだけが黒い箱に見えないようにする (match_view_background)
-- ボタン・入力欄は角を丸め、余白を広げる。タブは下線で選択を示す
-- スライダーのつまみは白い丸
+Fusion スタイルにし、色の組を DARK_QSS に合わせ、スタイルシートを足す。チェックボックスなどの
+印の画像は ~/Library/Caches/head3Dv1/theme/ に描く (書けなければ印なし)。
 """
 from __future__ import annotations
 
 import functools
+import hashlib
 import logging
+import os
+import re
 import sys
+import tempfile
+import time
+import types
+from contextlib import suppress
 from pathlib import Path
 
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -53,13 +23,13 @@ log = logging.getLogger("head3Dv1")
 
 # 色 (Fusion 360 の暗い外観に近い、青みの灰色 1 系統)
 BG = "#2b3039"            # ウィンドウとパネルの地
-HEADER = "#353b46"        # 見出しの帯 (地より少し明るい)
-BAR = "#23272f"           # 手順タブの列 (地より一段暗い)
+HEADER = "#353b46"        # 見出しの帯
+BAR = "#23272f"           # 手順タブの列
 CARD = "#30353f"          # ポップアップメニュー
 CARD_BORDER = "#393f4a"
-BASE = "#22262d"          # 入力欄・一覧の中 (地より一段沈める)
+BASE = "#22262d"          # 入力欄・一覧の中
 ALT_BASE = "#272b33"
-HOVER = "#343a45"         # 一覧の行・切替ボタンに乗せたとき
+HOVER = "#343a45"
 BUTTON = "#3a404b"
 BUTTON_HOVER = "#454c58"
 BUTTON_PRESSED = "#30353f"
@@ -74,44 +44,35 @@ ACCENT_HOVER = "#4a8bcc"
 ACCENT_PRESSED = "#336ba3"
 
 # 強調するボタン (元コードの公開属性名)
-PRIMARY_BUTTONS = (
-    ("merge_panel", "merge_btn"),
-    ("merge_panel", "export_btn"),
-    ("merge_panel", "export_dicom_btn"),
-)
+PRIMARY_BUTTONS = (("merge_panel", "merge_btn"), ("merge_panel", "export_btn"),
+                   ("merge_panel", "export_dicom_btn"))
 
 _MARKER = "/* head3Dv1 mac_style */"
 THEME_PROPERTY = "head3Dv1Style"          # 当てたスタイルの名前を残す QApplication のプロパティ
 
 UI_FONT_PX = 13
 HEADER_PX = 28            # 見出しの帯の高さ
-
-# 3D ビューの背景 (下, 上)。パネルの地と同じ系統のなだらかな色の変化
-VIEW_BACKGROUND = ("#262a32", "#3b414c")
-# macOS 以外で使う字 (上から順に、無い字は飛ばす)。日本語は 2 つめ以降で描かれる
+VIEW_BACKGROUND = ("#262a32", "#3b414c")   # 3D ビューの背景 (下, 上)
+# macOS 以外で使う字 (無い字は飛ばす)。macOS は英字を SF、日本語をヒラギノで描く
 FALLBACK_FAMILIES = ("Segoe UI", "Noto Sans JP", "Yu Gothic UI", "Meiryo UI")
-# macOS: 英字はシステムの字 (SF) のまま、日本語はヒラギノ角ゴシックで描く
 JAPANESE_MAC = ("Hiragino Sans", "Hiragino Kaku Gothic ProN")
 
 BASE_QSS = f"""
 QWidget {{ background:{BG}; font-size:{UI_FONT_PX}px; }}
 
-/* 枠は線で囲まず、見出しの帯で区切る (Fusion 360 のパネル)。
-   帯は上の太い枠線で描き、見出しの文字をその上に置く */
+/* 枠は線で囲まず、上の太い枠線で描いた見出しの帯で区切る */
 QGroupBox {{
     background:transparent; border:none; border-top:{HEADER_PX}px solid {HEADER};
     border-radius:0; margin-top:0; padding:8px 10px 10px 10px; font-weight:600; }}
 QGroupBox::title {{
     subcontrol-origin:border; subcontrol-position:top left; left:10px; top:6px;
     padding:0; color:{TEXT_MUTED}; background:transparent; }}
-/* 入れ子の枠は帯にせず、細い区切り線と見出しだけ */
 QGroupBox QGroupBox {{
     border-top:1px solid {BORDER}; margin-top:22px; padding:6px 0 0 0; }}
 QGroupBox QGroupBox::title {{ subcontrol-origin:margin; left:0; top:2px; }}
 /* 手順タブの右のパネルに入れた枠。見出しはパネルの上の帯が出す */
 QGroupBox[pane="true"] {{ border-top:none; padding:10px; }}
-/* カードの中の文字や部品は、地の色で四角く塗らない。
-   .QWidget は (派生クラスを含まない) ただの入れ物の QWidget だけに当たる */
+/* .QWidget は派生クラスを含まない、ただの入れ物の QWidget */
 QGroupBox QLabel, QGroupBox QCheckBox, QGroupBox QRadioButton, QGroupBox QSlider,
 QGroupBox .QWidget {{ background:transparent; }}
 
@@ -121,10 +82,11 @@ QPushButton {{
 QPushButton:hover:enabled {{ background:{BUTTON_HOVER}; border-color:{BORDER_STRONG}; }}
 QPushButton:disabled {{ background:transparent; border-color:{CARD_BORDER}; color:{TEXT_DISABLED}; }}
 
-QListWidget, QComboBox, QSpinBox, QDoubleSpinBox {{
+QComboBox, QSpinBox, QDoubleSpinBox {{
     background:{BASE}; border:1px solid {BORDER}; border-radius:6px; padding:2px 6px; }}
-QListWidget {{ border-radius:8px; padding:3px; }}
-QListWidget {{ alternate-background-color:{ALT_BASE}; outline:0; }}
+QListWidget {{
+    background:{BASE}; border:1px solid {BORDER}; border-radius:8px; padding:3px;
+    alternate-background-color:{ALT_BASE}; outline:0; }}
 QListWidget::item {{ padding:3px 2px; }}
 QListWidget::item:hover:!selected {{ background:{HOVER}; }}
 QListWidget::item:selected {{ background:{SELECTION}; color:#ffffff; }}
@@ -149,7 +111,7 @@ QPushButton[danger="true"]:hover:enabled {{
     background:#3a2226; border-color:#6b3138; color:#ffb4b4; }}
 QPushButton[danger="true"]:disabled {{ color:{TEXT_DISABLED}; }}
 
-/* いまの役割を示すボタン (押せないが、灰色ではなく選ばれている見た目にする) */
+/* いまの役割を示すボタン (押せないが、選ばれている見た目にする) */
 QPushButton[current="true"]:disabled {{
     background:#203044; border-color:{ACCENT}; color:{TEXT}; }}
 
@@ -248,10 +210,8 @@ QComboBox::drop-down {{
 #paneHeader QToolButton:hover {{ background:{BUTTON_HOVER}; color:#ffffff; }}
 QLabel#sectionLabel {{
     color:{TEXT_MUTED}; font-weight:600; padding-bottom:2px; border-bottom:1px solid {BORDER}; }}
-QLabel#stepHint {{ color:{TEXT_MUTED}; }}
+QLabel#stepHint, QLabel#loadDetail, QLabel#roleName {{ color:{TEXT_MUTED}; }}
 QLabel#loadTitle {{ font-weight:600; }}
-QLabel#loadDetail {{ color:{TEXT_MUTED}; }}
-QLabel#roleName {{ color:{TEXT_MUTED}; }}
 QLabel[unset="true"] {{ color:{TEXT_DISABLED}; }}
 QPushButton#nextStep {{ padding:4px 14px; }}
 """
@@ -271,65 +231,157 @@ QComboBox::down-arrow:disabled { image:url("{down_dim}"); }
 """
 
 # 画像の名前 -> (描くもの, 色)
-ICONS = {
-    "check": ("check", "#ffffff"),
-    "check_dim": ("check", TEXT_DISABLED),
-    "up": ("up", TEXT),
-    "down": ("down", TEXT),
-    "up_dim": ("up", TEXT_DISABLED),
-    "down_dim": ("down", TEXT_DISABLED),
-}
+ICONS = {"check": ("check", "#ffffff"), "check_dim": ("check", TEXT_DISABLED),
+         "up": ("up", TEXT), "down": ("down", TEXT),
+         "up_dim": ("up", TEXT_DISABLED), "down_dim": ("down", TEXT_DISABLED)}
 ICON_SIZE = {"check": 14, "up": 8, "down": 8}
 
 
-def _draw_icon(shape: str, color: str, scale: int) -> QtGui.QImage:
-    size = ICON_SIZE[shape]
-    image = QtGui.QImage(size * scale, size * scale, QtGui.QImage.Format_ARGB32)
-    image.fill(QtCore.Qt.transparent)
-    painter = QtGui.QPainter(image)
+# ---------------------------------------------------------------------------
+# 小さな絵 (ほかのモジュールでも使う)
+# ---------------------------------------------------------------------------
+def paint_on(device, scale: float, paint):
+    """device (QImage / QPixmap) を透明にして、scale 倍の座標で paint(painter) で描く。"""
+    device.fill(QtCore.Qt.transparent)
+    painter = QtGui.QPainter(device)
     painter.setRenderHint(QtGui.QPainter.Antialiasing)
     painter.scale(scale, scale)
-    if shape == "check":
-        pen = QtGui.QPen(QtGui.QColor(color), 1.8)
-        pen.setCapStyle(QtCore.Qt.RoundCap)
-        pen.setJoinStyle(QtCore.Qt.RoundJoin)
-        painter.setPen(pen)
-        painter.drawPolyline(QtGui.QPolygonF([
-            QtCore.QPointF(3.0, 6.8), QtCore.QPointF(5.4, 9.2), QtCore.QPointF(10.0, 3.8)]))
-    else:
-        painter.setPen(QtCore.Qt.NoPen)
-        painter.setBrush(QtGui.QColor(color))
-        top, bottom = (2.0, 6.0) if shape == "up" else (6.0, 2.0)
-        painter.drawPolygon(QtGui.QPolygonF([
-            QtCore.QPointF(0.5, bottom), QtCore.QPointF(7.5, bottom),
-            QtCore.QPointF(4.0, top)]))
+    paint(painter)
     painter.end()
-    return image
+    return device
+
+
+def make_icon(size: int, paint, states) -> QtGui.QIcon:
+    """paint(painter, QColor) で描いた size の絵の QIcon (Retina 用の 2 倍も)。
+
+    states: [(色, QIcon.Mode, QIcon.State)]
+    """
+    icon = QtGui.QIcon()
+    for color, mode, state in states:
+        qcolor = QtGui.QColor(color)
+        for scale in (1, 2):
+            pixmap = paint_on(QtGui.QPixmap(size * scale, size * scale), scale,
+                              lambda p, c=qcolor: paint(p, c))
+            pixmap.setDevicePixelRatio(scale)
+            icon.addPixmap(pixmap, mode, state)
+    return icon
+
+
+def _draw_icon(shape: str, color: str, scale: int) -> QtGui.QImage:
+    def paint(painter):
+        if shape == "check":
+            pen = QtGui.QPen(QtGui.QColor(color), 1.8)
+            pen.setCapStyle(QtCore.Qt.RoundCap)
+            pen.setJoinStyle(QtCore.Qt.RoundJoin)
+            painter.setPen(pen)
+            painter.drawPolyline(QtGui.QPolygonF([
+                QtCore.QPointF(3.0, 6.8), QtCore.QPointF(5.4, 9.2), QtCore.QPointF(10.0, 3.8)]))
+        else:
+            painter.setPen(QtCore.Qt.NoPen)
+            painter.setBrush(QtGui.QColor(color))
+            top, bottom = (2.0, 6.0) if shape == "up" else (6.0, 2.0)
+            painter.drawPolygon(QtGui.QPolygonF([
+                QtCore.QPointF(0.5, bottom), QtCore.QPointF(7.5, bottom),
+                QtCore.QPointF(4.0, top)]))
+    size = ICON_SIZE[shape] * scale
+    return paint_on(QtGui.QImage(size, size, QtGui.QImage.Format_ARGB32), scale, paint)
+
+
+def _stable(obj):
+    """code の定数を、どの起動でも同じ形にする (入れ子の関数の repr の番地や、集合の順番を除く)。"""
+    if isinstance(obj, types.CodeType):
+        return obj.co_code, obj.co_names, _stable(obj.co_consts)
+    if isinstance(obj, (tuple, frozenset)):
+        items = tuple(_stable(c) for c in obj)
+        return tuple(sorted(items, key=repr)) if isinstance(obj, frozenset) else items
+    return obj
+
+
+@functools.lru_cache(maxsize=1)
+def icon_key() -> str:
+    """印の絵が変わったときだけ変わる鍵。"""
+    return hashlib.sha1(repr((ICONS, ICON_SIZE, _stable(_draw_icon.__code__)))
+                        .encode()).hexdigest()[:12]
+
+
+def _clean_icons(folder, stamp, pngs):
+    """古い印と、前の版が鍵ごとに作った絵だけを消す。"""
+    for old in folder.iterdir():
+        with suppress(FileNotFoundError, PermissionError):  # 別の起動が削除中でも進める
+            if old.name != stamp and re.fullmatch(r"\.icons-[0-9a-f]{12}", old.name):
+                if old.is_file():
+                    old.unlink()
+            elif (re.fullmatch(r"[0-9a-f]{12}", old.name)
+                  and not old.is_symlink() and not old.is_junction()
+                  and (old / ".done").is_file()):
+                for path in old.iterdir():
+                    if (path.name in pngs or path.name == ".done") and path.is_file():
+                        path.unlink(missing_ok=True)
+                with suppress(OSError):             # ほかの物が残っていればそのまま
+                    old.rmdir()
+
+
+def _publish_icon(path, image=None):
+    """同時に起動しても書きかけを見せない。印は空のファイル。"""
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        temp = Path(tmp.name)
+    try:
+        if image is not None and not image.save(str(temp), "PNG"):
+            raise OSError(f"{path} を書けません")
+        for attempt in range(3):
+            try:
+                os.replace(temp, path)
+                break
+            except PermissionError:                 # Windows は同時に置き換えると一時的に拒む
+                if attempt == 2:
+                    raise
+                time.sleep(0.01)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def write_icons(folder: Path) -> dict[str, str] | None:
-    """印の画像を folder に書く (Retina 用の @2x も)。書けなければ None。"""
+    """印の画像 (Retina 用の @2x も) を folder に書き、名前 -> パスを返す。書けなければ None。
+
+    前の起動と同じ絵が揃っていれば書かない (起動のたびに書くと遅い)。
+    """
+    folder, stamp = Path(folder), f".icons-{icon_key()}"
+    pngs = {f"{name}{suffix}.png" for name in ICONS for suffix in ("", "@2x")}
+
+    def ready():
+        try:
+            have = {e.name for e in os.scandir(folder) if e.is_file(follow_symlinks=False)}
+        except FileNotFoundError:
+            return False
+        # 別の絵の版と同時に描くと印が 2 つ残り、絵が混ざっていることがある。そのときは描き直す
+        stamps = {name for name in have if re.fullmatch(r"\.icons-[0-9a-f]{12}", name)}
+        return stamps == {stamp} and have >= pngs
+
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        paths = {}
-        for name, (shape, color) in ICONS.items():
-            for scale, suffix in ((1, ""), (2, "@2x")):
-                path = folder / f"{name}{suffix}.png"
-                if not _draw_icon(shape, color, scale).save(str(path), "PNG"):
-                    raise OSError(f"{path} を書けません")
-            paths[name] = (folder / f"{name}.png").as_posix()
-        return paths
+        if not ready():
+            folder.mkdir(parents=True, exist_ok=True)
+            # 揃っていない (混ざっている) 絵に印を残すと、古い印を消した後に揃って見える
+            (folder / stamp).unlink(missing_ok=True)
+            _clean_icons(folder, stamp, pngs)
+            # 掃除の間に揃って見えても描き直す。別の版の印を消した後は、その版の絵が
+            # 混ざっていても印だけでは分からない (描くのは小さな絵 12 枚で一瞬)
+            for name, (shape, color) in ICONS.items():
+                for scale, suffix in ((1, ""), (2, "@2x")):
+                    path = folder / f"{name}{suffix}.png"
+                    _publish_icon(path, _draw_icon(shape, color, scale))
+            _publish_icon(folder / stamp)
     except OSError as exc:
         log.warning("チェックボックスなどの印を用意できませんでした: %s", exc)
         return None
+    return {name: (folder / f"{name}.png").as_posix() for name in ICONS}
 
 
 def extra_qss(icons: dict[str, str] | None) -> str:
     sheet = _MARKER + BASE_QSS
     if icons:
         icon_sheet = ICON_QSS
-        for name in icons:
-            icon_sheet = icon_sheet.replace("{" + name + "}", icons[name])
+        for name, path in icons.items():
+            icon_sheet = icon_sheet.replace("{" + name + "}", path)
         sheet += icon_sheet
     return sheet
 
@@ -338,15 +390,13 @@ def dark_palette() -> QtGui.QPalette:
     """スタイルシートで決めていない部品が使う色。DARK_QSS に合わせる。"""
     P = QtGui.QPalette
     pal = P()
-    colors = {
-        P.Window: BG, P.WindowText: TEXT, P.Base: BASE, P.AlternateBase: ALT_BASE,
-        P.Text: TEXT, P.Button: BUTTON, P.ButtonText: TEXT, P.BrightText: "#ffffff",
-        P.ToolTipBase: BUTTON, P.ToolTipText: TEXT, P.Highlight: SELECTION,
-        P.HighlightedText: "#ffffff", P.Link: "#5b9bd5", P.PlaceholderText: "#6b7383",
-        P.Light: "#3a3f4b", P.Midlight: "#2e333d", P.Mid: BORDER, P.Dark: "#101216",
-        P.Shadow: "#000000",
-    }
-    for role, color in colors.items():
+    for role, color in {
+            P.Window: BG, P.WindowText: TEXT, P.Base: BASE, P.AlternateBase: ALT_BASE,
+            P.Text: TEXT, P.Button: BUTTON, P.ButtonText: TEXT, P.BrightText: "#ffffff",
+            P.ToolTipBase: BUTTON, P.ToolTipText: TEXT, P.Highlight: SELECTION,
+            P.HighlightedText: "#ffffff", P.Link: "#5b9bd5", P.PlaceholderText: "#6b7383",
+            P.Light: "#3a3f4b", P.Midlight: "#2e333d", P.Mid: BORDER, P.Dark: "#101216",
+            P.Shadow: "#000000"}.items():
         pal.setColor(role, QtGui.QColor(color))
     for role in (P.WindowText, P.Text, P.ButtonText):
         pal.setColor(P.Disabled, role, QtGui.QColor(TEXT_DISABLED))
@@ -356,20 +406,16 @@ def dark_palette() -> QtGui.QPalette:
 
 @functools.lru_cache(maxsize=1)
 def _installed_families() -> frozenset:
-    """入っている字の名前 (調べるのは 1 回だけ。QApplication を作った後に呼ぶ)。"""
+    """入っている字の名前 (QApplication を作った後に呼ぶ)。"""
     return frozenset(QtGui.QFontDatabase().families())
 
 
 def ui_font(base: QtGui.QFont) -> QtGui.QFont:
-    """画面全体の字。なめらかに描く指定にし、macOS 以外では粗い字を避ける。
-
-    大きさはスタイルシートの font-size (UI_FONT_PX) が決める。
-    """
+    """画面全体の字。なめらかに描く指定にし、macOS 以外では粗い字を避ける。"""
     font = QtGui.QFont(base)
     available = _installed_families()
     if sys.platform == "darwin":
-        families = [font.family()] + [f for f in JAPANESE_MAC if f in available]
-        font.setFamilies(families)
+        font.setFamilies([font.family()] + [f for f in JAPANESE_MAC if f in available])
     else:
         families = [f for f in FALLBACK_FAMILIES if f in available]
         if families:
@@ -382,10 +428,9 @@ def ui_font(base: QtGui.QFont) -> QtGui.QFont:
 
 
 def apply_app_theme(app: QtWidgets.QApplication, asset_dir: Path | None = None) -> bool:
-    """Fusion スタイルと暗い色の組にし、スタイルシートを補う。
+    """Fusion スタイルと暗い色の組にし、スタイルシートを補う (ウィンドウを作る前に呼ぶ)。
 
-    ウィンドウを作る前に呼ぶ。2 回呼んでも同じ結果になる。
-    Fusion が無い場合は何もしない (元の見た目のまま動く)。
+    2 回呼んでも同じ結果になる。Fusion が無ければ何もしない。
     ``asset_dir`` は印の画像の置き場 (既定は ~/Library/Caches/head3Dv1/theme)。
     """
     style = QtWidgets.QStyleFactory.create("Fusion")
@@ -393,8 +438,7 @@ def apply_app_theme(app: QtWidgets.QApplication, asset_dir: Path | None = None) 
         log.warning("Fusion スタイルが無いため、見た目の仕上げを省きます")
         return False
     app.setStyle(style)
-    # スタイルシートがあると app.style() は Qt 内部の包みになり名前が読めないので、
-    # 何を当てたかをここに残す (セルフテストとテスト用)
+    # シートがあると app.style() は包みになり名前が読めないので、ここに残す
     app.setProperty(THEME_PROPERTY, style.objectName())
     app.setPalette(dark_palette())
     app.setFont(ui_font(app.font()))
@@ -407,19 +451,26 @@ def apply_app_theme(app: QtWidgets.QApplication, asset_dir: Path | None = None) 
     return True
 
 
-def _repolish(widget: QtWidgets.QWidget):
-    """動的プロパティを変えたあと、スタイルシートを当て直す。"""
+def set_flag(widget: QtWidgets.QWidget, name: str, value) -> None:
+    """動的プロパティを変え、変わったときだけスタイルシートを当て直す。"""
+    if widget.property(name) != value:
+        widget.setProperty(name, value)
+        repolish(widget)
+
+
+def repolish(widget: QtWidgets.QWidget):
     widget.style().unpolish(widget)
     widget.style().polish(widget)
     widget.update()
 
 
-def hide_collapsed_frame(window: QtWidgets.QWidget) -> bool:
-    """「書出しの詳細設定」を畳んでいる間は枠を消す。
+def rgb(color: str) -> tuple[float, float, float]:
+    c = QtGui.QColor(color)
+    return c.redF(), c.greenF(), c.blueF()
 
-    Qt 5 のスタイルシートはグループボックス自身のチェック状態を枠の描画に
-    反映しないので、collapsed プロパティを切り替えて当て直す。
-    """
+
+def hide_collapsed_frame(window: QtWidgets.QWidget) -> bool:
+    """「書出しの詳細設定」を畳んでいる間は枠を消す (Qt 5 の QSS はチェック状態を見ない)。"""
     box = getattr(getattr(window, "merge_panel", None), "opt_box", None)
     if not isinstance(box, QtWidgets.QGroupBox) or not box.isCheckable():
         log.warning("書出しの詳細設定の枠が見つかりません")
@@ -427,41 +478,28 @@ def hide_collapsed_frame(window: QtWidgets.QWidget) -> bool:
 
     def sync(checked: bool):
         box.setProperty("collapsed", not checked)
-        _repolish(box)
+        repolish(box)
 
     box.toggled.connect(sync)
     sync(box.isChecked())
     return True
 
 
-def _rgb(color: str) -> tuple:
-    c = QtGui.QColor(color)
-    return (c.redF(), c.greenF(), c.blueF())
-
-
 def match_view_background(viewer3d) -> bool:
-    """3D ビューの背景をパネルと同じ青みの灰色にする。
-
-    元コードは黒に近い色の上下のグラデーションにしていて、ビューだけが黒い箱に
-    見えていた。元コードの作りが違えば何もしない。
-    """
+    """3D ビューの背景をパネルと同じ青みの灰色にする (ここでは描かない)。"""
     renderer = getattr(viewer3d, "renderer", None)
     if renderer is None or not hasattr(renderer, "SetBackground2"):
         log.warning("3D ビューの背景を変えられません")
         return False
     bottom, top = VIEW_BACKGROUND
-    renderer.SetBackground(*_rgb(bottom))
-    renderer.SetBackground2(*_rgb(top))
+    renderer.SetBackground(*rgb(bottom))
+    renderer.SetBackground2(*rgb(top))
     renderer.GradientBackgroundOn()
-    # ここでは描かない (表示前に描くと別の窓が開くことがある)。次の描画で効く
     return True
 
 
 def mark_primary_buttons(window: QtWidgets.QWidget) -> int:
-    """作業の区切りになるボタンを強調色にする。見つかった数を返す。
-
-    元コードの作りが変わっていてボタンが見つからなければ、そのボタンは飛ばす。
-    """
+    """作業の区切りになるボタンを強調色にする。見つかった数を返す。"""
     count = 0
     for panel_name, button_name in PRIMARY_BUTTONS:
         button = getattr(getattr(window, panel_name, None), button_name, None)
@@ -469,6 +507,6 @@ def mark_primary_buttons(window: QtWidgets.QWidget) -> int:
             log.warning("強調するボタン %s.%s が見つかりません", panel_name, button_name)
             continue
         button.setProperty("primary", True)
-        _repolish(button)
+        repolish(button)
         count += 1
     return count

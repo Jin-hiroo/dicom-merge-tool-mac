@@ -26,7 +26,7 @@ os.environ["HEAD3DV1_SETTINGS_SCOPE"] = "test-timeline"
 from PyQt5 import QtCore, QtWidgets  # noqa: E402
 
 import timeline as tl  # noqa: E402
-from timeline import History  # noqa: E402
+from timeline import History, event_label  # noqa: E402
 
 SCOPE = "test-timeline"
 
@@ -37,9 +37,7 @@ def _vals(**kw):
     return v
 
 
-# ---------------------------------------------------------------------------
-# 中身 (Qt なし)
-# ---------------------------------------------------------------------------
+# -- 中身 (Qt なし) -----------------------------------------------------------
 def test_alignment_collapses_per_pair():
     h = History()
     h.add_load("A")
@@ -53,46 +51,74 @@ def test_alignment_collapses_per_pair():
     h.record_transform(_vals(ty=1), "M", "C")
     assert [e["kind"] for e in h.events][-2:] == ["align", "align"]
     assert h.current == len(h.events) - 1
-
-
-def test_other_events_end_an_alignment_session():
-    h = History()
-    h.record_transform(_vals(tx=1), "A", "B")
+    # ほかの印を挟むと新しい位置合わせ
     h.add_export("STL", "/tmp/a.stl")
-    h.record_transform(_vals(tx=2), "A", "B")
-    assert [e["kind"] for e in h.events] == ["align", "export", "align"]
+    h.record_transform(_vals(tx=2), "M", "C")
+    assert [e["kind"] for e in h.events][-3:] == ["align", "export", "align"]
+    # 同じ名前のシリーズは鍵で見分ける
+    h = History()
+    h.record_transform(_vals(tx=1), "CT", "CT", "uid:1", "uid:2")
+    h.record_transform(_vals(tx=2), "CT", "CT", "uid:1", "uid:3")
+    assert len(h.events) == 2
+    assert tl.same_pair(h.events[0], "CT", "CT", "uid:1", "uid:2")
+    assert not tl.same_pair(h.events[0], "CT", "CT", "uid:1", "uid:3")
+    # 初期配置 (base) が変われば新しい印
+    h = History()
+    eye = list(np.eye(4).ravel())
+    moved = list(np.eye(4).ravel())
+    moved[3] = 10.0
+    h.record_transform(_vals(tx=1), "A", "B", base=eye)
+    h.record_transform(_vals(tx=2), "A", "B", base=eye, center=[1, 2, 3])
+    h.record_transform(_vals(tx=3), "A", "B", base=moved)
+    assert len(h.events) == 2 and h.events[0]["center"] == [1, 2, 3]
 
 
-def test_jumping_back_to_an_alignment_starts_a_new_marker():
+def test_moving_to_markers():
+    # 前の位置合わせへ戻って動かすと新しい印。戻る前の最後の印 (tx=5) は書き換えない
     h = History()
     h.record_transform(_vals(tx=1), "A", "B")
     h.add_load("C")
     h.record_transform(_vals(tx=5), "A", "B")
     assert h.move_to(0)
     h.record_transform(_vals(tx=7), "A", "B")
-    # 戻る前の最後の印 (tx=5) は書き換えない
     assert h.events[2]["values"]["tx"] == 5.0
     assert h.events[3]["values"]["tx"] == 7.0 and h.current == 3
-
-
-def test_selecting_a_non_alignment_marker_keeps_the_session():
+    # 読込の印を押した (一覧で選んだだけ) ときは、位置合わせが続く
     h = History()
     h.add_load("A")
     h.record_transform(_vals(tx=1), "A", "B")
-    h.move_to(0)                       # 読込の印を押した (一覧で選んだだけ)
+    h.move_to(0)
     h.record_transform(_vals(tx=3), "A", "B")
-    assert len(h.events) == 2 and h.events[1]["values"]["tx"] == 3.0
-    assert h.current == 1
+    assert len(h.events) == 2 and h.events[1]["values"]["tx"] == 3.0 and h.current == 1
+    # 戻ったあとで読込の印を押しても、戻ったことは消えない
+    h = History()
+    h.add_load("A")
+    h.record_transform(_vals(tx=1), "A", "B")
+    h.add_merge("結合結果 #1")
+    h.record_transform(_vals(tx=5), "A", "B")
+    h.move_to(1)
+    h.move_to(0)
+    h.record_transform(_vals(tx=2), "A", "B")
+    assert h.events[3]["values"]["tx"] == 5.0          # 新しい方は消えない
+    assert h.events[-1]["values"]["tx"] == 2.0 and len(h.events) == 5
 
 
-def test_restores_in_a_row_collapse():
+def test_restores_in_a_row_collapse_and_history_is_capped():
     h = History()
     h.add_load("A")
     h.add_restore("2026-01-01T10:00:00")
     h.add_restore("2026-01-02T10:00:00")
     assert [e["kind"] for e in h.events] == ["load", "restore"]
     assert h.events[-1]["saved_at"] == "2026-01-02T10:00:00"
-
+    h = History()
+    for i in range(tl.MAX_EVENTS + 5):
+        h.add_load(str(i))
+    assert len(h.events) == tl.MAX_EVENTS
+    assert h.events[0]["title"] == "5" and h.current == tl.MAX_EVENTS - 1
+    # いっぱいの履歴が一番古いものを捨てたら、数と位置が同じでも revision は変わる
+    before = (h.revision, h.current, len(h.events))
+    h.record_transform(_vals(tx=1), "A", "B")
+    assert (h.current, len(h.events)) == before[1:] and h.revision != before[0]
 
 def test_merge_number_and_labels():
     h = History()
@@ -124,6 +150,9 @@ def test_round_trip_through_json():
     data = json.loads(json.dumps(h.to_dict()))
     back = History.from_dict(data)
     assert back.events == h.events and back.current == 1
+    d = h.to_dict()                                    # 写しを返す
+    d["events"][1]["values"]["tx"] = 99
+    assert h.events[1]["values"]["tx"] == 1.5
 
 
 def test_from_dict_drops_broken_items():
@@ -152,56 +181,6 @@ def test_from_dict_drops_broken_items():
     assert "center" not in huge.events[1]
 
 
-def test_history_is_capped():
-    h = History()
-    for i in range(tl.MAX_EVENTS + 5):
-        h.add_load(str(i))
-    assert len(h.events) == tl.MAX_EVENTS
-    assert h.events[0]["title"] == "5" and h.current == tl.MAX_EVENTS - 1
-
-
-def test_jump_back_survives_selecting_a_load_marker():
-    h = History()
-    h.add_load("A")
-    h.record_transform(_vals(tx=1), "A", "B")
-    h.add_merge("結合結果 #1")
-    h.record_transform(_vals(tx=5), "A", "B")
-    h.move_to(1)                    # 前の位置合わせへ戻る
-    h.move_to(0)                    # 読込の印を押す (選んだだけ)
-    h.record_transform(_vals(tx=2), "A", "B")
-    assert h.events[3]["values"]["tx"] == 5.0          # 新しい方は消えない
-    assert h.events[-1]["values"]["tx"] == 2.0 and len(h.events) == 5
-
-
-def test_series_keys_tell_same_named_series_apart():
-    h = History()
-    h.record_transform(_vals(tx=1), "CT", "CT", "uid:1", "uid:2")
-    h.record_transform(_vals(tx=2), "CT", "CT", "uid:1", "uid:3")
-    assert len(h.events) == 2
-    assert tl.same_pair(h.events[0], "CT", "CT", "uid:1", "uid:2")
-    assert not tl.same_pair(h.events[0], "CT", "CT", "uid:1", "uid:3")
-
-
-def test_changed_initial_placement_starts_a_new_marker():
-    h = History()
-    eye = list(np.eye(4).ravel())
-    moved = list(np.eye(4).ravel())
-    moved[3] = 10.0
-    h.record_transform(_vals(tx=1), "A", "B", base=eye)
-    h.record_transform(_vals(tx=2), "A", "B", base=eye, center=[1, 2, 3])
-    h.record_transform(_vals(tx=3), "A", "B", base=moved)
-    assert len(h.events) == 2 and h.events[0]["center"] == [1, 2, 3]
-
-
-def test_revision_changes_when_a_full_history_drops_its_oldest():
-    h = History()
-    for i in range(tl.MAX_EVENTS):
-        h.add_load(f"S{i}")
-    before = (h.revision, h.current, len(h.events))
-    h.record_transform(_vals(tx=1), "A", "B")
-    assert (h.current, len(h.events)) == before[1:] and h.revision != before[0]
-
-
 def test_adjust_for_center_keeps_the_same_matrix():
     from app.core.transform import RigidTransform
     vals = _vals(tx=3, ty=-2, tz=1, rx=10, ry=-20, rz=30)
@@ -224,17 +203,7 @@ def test_from_dict_coerces_text_and_rejects_non_finite():
     tl.event_tooltip(h.events[0])                      # 描くときに落ちない
 
 
-def test_to_dict_is_a_copy():
-    h = History()
-    h.record_transform(_vals(tx=1), "A", "B")
-    d = h.to_dict()
-    d["events"][0]["values"]["tx"] = 99
-    assert h.events[0]["values"]["tx"] == 1.0
-
-
-# ---------------------------------------------------------------------------
-# ウィンドウに付けたとき
-# ---------------------------------------------------------------------------
+# -- ウィンドウに付けたとき -----------------------------------------------------
 @pytest.fixture(scope="module")
 def qapp():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -301,6 +270,55 @@ def test_bar_sits_above_the_progress_row(window):
     between = layout.itemAt(i_bar + 1).widget()
     assert isinstance(between, QtWidgets.QFrame) and between is not window.progress
     assert bar.height() <= tl.BAR_HEIGHT
+
+
+def test_press_on_a_marker_whose_event_changes_activates_nothing(qapp):
+    from PyQt5.QtTest import QTest
+    h, bar = History(), tl.TimelineBar()
+    for i in range(tl.MAX_EVENTS):
+        h.add_load(f"CT {i}")
+    bar.set_events(h.events, h.current)
+    clicked = []
+    bar.marker_clicked.connect(clicked.append)
+    pressed = bar.buttons()[-2]                                   # CT 298
+    QTest.mousePress(pressed, QtCore.Qt.LeftButton)
+    h.add_load("CT 300")                      # 履歴が一杯なので、印の中身がひとつずつずれる
+    bar.set_events(h.events, h.current)
+    assert not pressed.held
+    QTest.mouseRelease(pressed, QtCore.Qt.LeftButton)            # 押した部品が離すのを受ける
+    QTest.mouseRelease(bar.buttons()[-2], QtCore.Qt.LeftButton)  # 同じ所の印も選ばない
+    assert clicked == [] and bar.buttons()[-2].text() == event_label(h.events[-2])
+    bar.deleteLater()
+
+
+@pytest.mark.parametrize("visible", [False, True], ids=["hidden", "visible"])
+@pytest.mark.parametrize("keep", [0, 1], ids=["clear", "shrink"])
+def test_release_of_removed_marker_does_not_activate_new_event(qapp, keep, visible):
+    from PyQt5.QtTest import QTest
+    h, bar = History(), tl.TimelineBar()
+    if keep:
+        h.add_load("CT A")
+    h.add_load("CT B")
+    bar.set_events(h.events, h.current)
+    bar.setVisible(visible)
+    clicked = []
+    bar.marker_clicked.connect(clicked.append)
+    pressed = bar.buttons()[-1]
+    QTest.mousePress(pressed, QtCore.Qt.LeftButton)
+    if keep:
+        h.events.pop()
+        h.move_to(0)
+    else:
+        h.clear()
+    bar.set_events(h.events, h.current)
+    assert not pressed.held
+    h.add_load("CT C")                         # 古い印が消える前に同じ番号を使う
+    bar.set_events(h.events, h.current)
+    QTest.mouseRelease(pressed, QtCore.Qt.LeftButton)
+    assert clicked == []
+    QTest.mouseClick(bar.buttons()[-1], QtCore.Qt.LeftButton)
+    assert clicked == [keep]
+    bar.deleteLater()
 
 
 def test_records_and_restores_alignment(window, qapp):
@@ -435,10 +453,7 @@ def test_export_records_the_target_from_when_it_started(window, monkeypatch):
     assert event["kind"] == "export" and event["target"] == "CT A"
 
 
-
-# ---------------------------------------------------------------------------
-# 行の見分け方 (結合結果の名前の使い回し、古いセッション)
-# ---------------------------------------------------------------------------
+# -- 行の見分け方 (結合結果の名前の使い回し、古いセッション) ----------------------
 MERGED = "結合結果 #1 (2 シリーズ)"
 NOTE = "継ぎ目 Z 軸 / 重複 10.0 mm"
 
@@ -608,9 +623,7 @@ def test_legacy_merge_without_recorded_sources_stays_stale(window):
     assert 3 in window.timeline.stale_indexes()
 
 
-# ---------------------------------------------------------------------------
-# 題名の未保存の印
-# ---------------------------------------------------------------------------
+# -- 題名の未保存の印 ---------------------------------------------------------
 @pytest.fixture
 def titled_window(qapp, monkeypatch):
     import window_title as wt

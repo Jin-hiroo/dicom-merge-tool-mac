@@ -1,37 +1,24 @@
 """距離の計測と名前付きビュー (Fusion の「検査 > 計測」と「名前付きビュー」にならう)。
 
-計測
-- ビューキューブの下の定規のボタン (または M キー、表示メニュー) で計測を始める
-- 3D ビューでは、見えている面を 2 回クリックすると、2 点を結ぶ線と距離 (mm) が出る。
-  続けてクリックすれば計測をいくつでも残せる。Esc か、もう一度ボタンを押すと終わり、
-  計測はすべて消える
-- 計測中も、ドラッグすれば元どおり回転できる (クリックとドラッグを動いた距離で見分ける)
-- 点は、クリックしたサーフェスに付いて動く。位置合わせで Moving を動かすと、
-  Moving に置いた点も一緒に動き、距離が変わる (目印どうしのずれを数字で追える)
-- サーフェスが作り直されると (別のシリーズに替えた、再セグメントした)、その上の計測は
-  消える。点は古いメッシュの上にあり、新しいメッシュの同じ所を指す保証がないため。
-  プレビューなどでサーフェスが隠れている間は、計測を残したまま描かない
-- 2D の計測も、断面に出すボリュームが替わると消える
-- 下の 2D 断面でも同じように 2 点をクリックすると、その断面上の距離を出す。
-  断面の画像の各画素が何 mm かは、元コードが断面を切り出す範囲と画像の大きさから求める。
-  計測はそれを測った断面 (向きと位置) を表示しているときだけ出す
-- 4 分割 (view_bar.py) の 3 つの断面でも同じように測れる。計測は断面の上の mm の
-  座標で持つので、レイアウトを替えても消えず、同じ断面を出しているキャンバスに出る
-  (4 分割の Axial で測ったものは、3D + 断面の Axial のタブで同じ位置を出せば見える)。
-  Esc と「計測を消す」は、どのキャンバスの計測も消す
+計測: ビューキューブの下の定規のボタン (M キー、表示メニュー) で始め、3D ビューの面か 2D 断面を
+2 回クリックすると 2 点の距離 (mm) を出す。何組でも残せ、Esc かもう一度ボタンで終わるとすべて
+消える。計測中もドラッグで回転できる (動いた距離でクリックと見分ける)。
+- 3D の点はクリックしたサーフェスに付いて動く (Moving を動かすと距離が変わる)。サーフェスが
+  作り直されると (別のシリーズ、再セグメント) その上の計測は消え、隠れている間は描かない
+- 2D の計測は断面の上の mm の座標 (軸、位置、面内の 2 点) で持ち、同じ断面を出している
+  キャンバス (4 分割の断面も) に出る。ボリュームが替わると消える。画素の mm は、元コードが
+  断面を切り出す範囲と画像の大きさから求める
 
-名前付きビュー
-- ビューキューブの下のカメラのボタン (または表示メニュー) から、いまの 3D の視点に
-  名前を付けて保存し、一覧から選ぶとその視点へ滑らかに移る (ビューキューブと同じ速さと
-  ゆるみ)。保存した視点は QSettings に残し、セッションの保存・復元にも含める
+名前付きビュー: キューブの下のカメラのボタン (表示メニュー) からいまの 3D の視点に名前を付けて
+保存し、選ぶとビューキューブと同じ速さとゆるみで移る。QSettings とセッションに残す。
 
-描き方: 線・点・距離の札は、3D ビューの上に重ねた専用のレンダラー (レイヤー 2) に
-2D の部品として描く (モデルに隠れず、真ん中の XYZ 軸より手前、ビューキューブより奥)。
-クリックはビューキューブと同じく元の操作スタイルのイベントに割り込んで受け、
-自分のもの (ボタン、計測中のクリック) でなければそのまま後ろに渡す。
+描き方: 線・点・札は 3D ビューの上のレイヤー 2 のレンダラーに 2D の部品として描く (モデルに
+隠れず、XYZ 軸より手前、ビューキューブより奥)。クリックはビューキューブと同じく操作スタイルの
+イベントに割り込んで受け、自分のものでなければ後ろに渡す。
 """
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
@@ -41,8 +28,11 @@ import numpy as np
 import vtk
 from PyQt5 import QtCore, QtGui, QtWidgets
 from scipy.spatial.transform import Rotation, Slerp
+from vtkmodules.util import numpy_support
 
 from mac_style import ACCENT, ui_font
+from view_bar import (pixel_ratio, project_points, quad_polydata, textured_quad, view_menu,
+                      vtk_matrix)
 from view_cube import DURATION_MS, MARGIN as CUBE_MARGIN, SIZE as CUBE_SIZE, _frame, _texture
 
 log = logging.getLogger("head3Dv1")
@@ -54,21 +44,22 @@ LABEL_TEXT = "#ffffff"
 LABEL_PX = 12                  # 距離の札の字の大きさ (論理ピクセル)
 LINE_WIDTH = 2.0               # 線の太さ (論理ピクセル)
 DOT_RADIUS = 3.5               # 端の点の半径 (論理ピクセル)
+DOT_SIDES = 20
 DRAG_PX = 4                    # これより動いたらクリックではなくドラッグ (回転) とみなす
 BUTTON = 26                    # キューブの下のボタンの大きさ (論理ピクセル)
 BUTTON_GAP = 8
+BUTTON_SPAN = BUTTON / (2 * BUTTON + BUTTON_GAP)   # ボタン 1 つの幅 (2 つの四角の幅の割合)
 MEASURE, VIEWS = "measure", "views"
 BUTTON_TIPS = {MEASURE: "距離を測る (M)\n2 点をクリックすると距離を表示します。Esc で終了",
                VIEWS: "名前付きビュー\nいまの視点を保存したり、保存した視点に移ったりします"}
 SETTINGS_KEY = "view/named_views"
 SESSION_KEY = "named_views"
-VIEW_MENU_TITLE = "表示"
 POSITION_TOL = 1e-3            # 2D: 同じ断面とみなす位置の差 (mm)
+_CIRCLE = np.exp(2j * np.pi * np.arange(DOT_SIDES) / DOT_SIDES)
+_CIRCLE = np.column_stack([_CIRCLE.real, _CIRCLE.imag])
 
 
-# ============================================================================
-# 計算 (Qt や VTK の部品を使わないもの)
-# ============================================================================
+# -- 計算 (Qt や VTK の部品を使わないもの) -----------------------------------------
 def format_mm(distance: float) -> str:
     return f"{distance:.1f} mm"
 
@@ -80,41 +71,34 @@ def ease(t: float) -> float:
 
 
 def label_offset(p0, p1, size, pad: float = 6.0) -> np.ndarray:
-    """画面上の線 p0-p1 の真ん中から、札の中心までのずれ (y は上が正)。
+    """画面上の線 p0-p1 の真ん中から札の中心までのずれ (y は上が正。配列なら行ごと)。
 
-    線に垂直で上向き (縦の線なら右向き) にずらし、大きさ size = (幅, 高さ) の札が
-    線に重ならず、pad だけすき間があく距離にする。
+    線に垂直で上向き (縦の線なら右向き) に、大きさ size = (幅, 高さ) の札が線から pad 離れる分。
     """
-    d = np.asarray(p1, float)[:2] - np.asarray(p0, float)[:2]
-    n = np.linalg.norm(d)
-    normal = np.array([0.0, 1.0]) if n < 1e-9 else np.array([-d[1], d[0]]) / n
-    if normal[1] < -1e-9 or (abs(normal[1]) <= 1e-9 and normal[0] < 0):
-        normal = -normal
-    w, h = size
-    return normal * (abs(normal[0]) * w / 2 + abs(normal[1]) * h / 2 + pad)
+    d = np.asarray(p1, float)[..., :2] - np.asarray(p0, float)[..., :2]
+    n = np.linalg.norm(d, axis=-1, keepdims=True)
+    normal = np.where(n < 1e-9, (0.0, 1.0),
+                      np.stack([-d[..., 1], d[..., 0]], -1) / np.maximum(n, 1e-9))
+    flip = (normal[..., 1] < -1e-9) | ((np.abs(normal[..., 1]) <= 1e-9) & (normal[..., 0] < 0))
+    normal = np.where(flip[..., None], -normal, normal)
+    w, h = np.moveaxis(np.asarray(size, float), -1, 0)
+    return normal * (np.abs(normal[..., 0]) * w / 2 + np.abs(normal[..., 1]) * h / 2 + pad)[..., None]
 
 
 def button_rect(view_w: float, view_h: float, cube: bool = True) -> tuple:
     """キューブの下の 2 つのボタン (すき間を含む) の四角 (x, y, 幅, 高さ)。
 
-    3D ビューの論理ピクセル、左上が 0。ビューキューブが無ければ右上の角に置く。
-    表示バー (view_bar.py) もこれを読んで、ボタンを避けて置く。
+    3D ビューの論理ピクセル、左上が 0。キューブが無ければ右上の角。表示バーもこれを避ける。
     """
     bw, bh = 2 * BUTTON + BUTTON_GAP, BUTTON
     if cube:
-        x = view_w - CUBE_MARGIN - CUBE_SIZE / 2 - bw / 2
-        y = CUBE_MARGIN + CUBE_SIZE + 2
-    else:
-        x = view_w - CUBE_MARGIN - bw
-        y = CUBE_MARGIN
-    return x, y, bw, bh
+        return view_w - CUBE_MARGIN - CUBE_SIZE / 2 - bw / 2, CUBE_MARGIN + CUBE_SIZE + 2, bw, bh
+    return view_w - CUBE_MARGIN - bw, CUBE_MARGIN, bw, bh
 
 
 def interpolate_camera(start: dict, end: dict, t: float) -> dict:
-    """2 つのカメラの間 (t = 0..1)。向きは球面補間、距離は比で、焦点は直線で動かす。
-
-    カメラの状態は元コードの Viewer3D.save_camera() と同じ形の dict。
-    """
+    """2 つのカメラ (Viewer3D.save_camera() の形) の間 (t = 0..1)。向きは球面補間、距離は比、
+    焦点は直線で動かす。"""
     if t >= 1.0:
         return dict(end)
     f0, f1 = (np.asarray(s["focal_point"], float) for s in (start, end))
@@ -129,13 +113,9 @@ def interpolate_camera(start: dict, end: dict, t: float) -> dict:
     dist = d0 * (d1 / d0) ** t
     lerp = (lambda key, default: start.get(key, default)
             + (end.get(key, default) - start.get(key, default)) * t)
-    return {
-        "position": tuple(focal + m[:, 2] * dist),
-        "focal_point": tuple(focal),
-        "view_up": tuple(m[:, 1]),
-        "parallel_scale": float(lerp("parallel_scale", 1.0)),
-        "view_angle": float(lerp("view_angle", 30.0)),
-    }
+    return {"position": tuple(focal + m[:, 2] * dist), "focal_point": tuple(focal),
+            "view_up": tuple(m[:, 1]), "parallel_scale": float(lerp("parallel_scale", 1.0)),
+            "view_angle": float(lerp("view_angle", 30.0))}
 
 
 def clean_camera(state) -> dict | None:
@@ -149,9 +129,7 @@ def clean_camera(state) -> dict | None:
         angle = float(state.get("view_angle", 30.0))
         if not (math.isfinite(scale) and scale > 0 and math.isfinite(angle) and 0 < angle < 180):
             return None
-        out["parallel_scale"] = scale
-        out["view_angle"] = angle
-        return out
+        return {**out, "parallel_scale": scale, "view_angle": angle}
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         return None
 
@@ -164,14 +142,12 @@ def clean_views(raw) -> list[dict]:
         except (json.JSONDecodeError, TypeError, ValueError):
             return []
     out: list[dict] = []
-    seen = set()
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name", "")).strip()
         camera = clean_camera(item.get("camera"))
-        if name and camera is not None and name not in seen:
-            seen.add(name)
+        if name and camera is not None and all(v["name"] != name for v in out):
             out.append({"name": name, "camera": camera})
     return out
 
@@ -197,34 +173,30 @@ def next_view_name(views: list[dict]) -> str:
     return f"視点 {n}"
 
 
+def _pixel_mm(width: int, height: int, extent) -> tuple[float, float]:
+    min_u, max_u, min_v, max_v = extent
+    return ((max_u - min_u) / max(width - 1, 1) or 1.0,
+            (max_v - min_v) / max(height - 1, 1) or 1.0)
+
+
 def canvas_to_plane(fx: float, fy: float, width: int, height: int, extent) -> tuple[float, float]:
     """2D 断面の画像上の位置 (左上 0、右下 1 の割合) を、断面上の座標 (mm) にする。
 
-    元コード (viewer2d.py / resample.sample_plane) は、断面の範囲 extent =
-    (min_u, max_u, min_v, max_v) を width x height 画素で切り出し、端の画素の中心が
-    範囲の端に来るように並べ、上下を反転して表示する。
+    元コード (resample.sample_plane) は範囲 extent = (min_u, max_u, min_v, max_v) を
+    width x height 画素で、端の画素の中心が範囲の端に来るよう切り出し、上下を反転して出す。
     """
-    min_u, max_u, min_v, max_v = extent
-    su = (max_u - min_u) / max(width - 1, 1) or 1.0
-    sv = (max_v - min_v) / max(height - 1, 1) or 1.0
-    u = min_u + (fx * width - 0.5) * su
-    v = min_v + (height - 0.5 - fy * height) * sv
-    return u, v
+    su, sv = _pixel_mm(width, height, extent)
+    return extent[0] + (fx * width - 0.5) * su, extent[2] + (height - 0.5 - fy * height) * sv
 
 
 def plane_to_canvas(u: float, v: float, width: int, height: int, extent) -> tuple[float, float]:
     """canvas_to_plane の逆。"""
-    min_u, max_u, min_v, max_v = extent
-    su = (max_u - min_u) / max(width - 1, 1) or 1.0
-    sv = (max_v - min_v) / max(height - 1, 1) or 1.0
-    fx = ((u - min_u) / su + 0.5) / width
-    fy = (height - 0.5 - (v - min_v) / sv) / height
-    return fx, fy
+    su, sv = _pixel_mm(width, height, extent)
+    return ((u - extent[0]) / su + 0.5) / width, (height - 0.5 - (v - extent[2]) / sv) / height
 
 
-# ============================================================================
-# 絵 (QPainter で描いて、3D では VTK のテクスチャにする)
-# ============================================================================
+# -- 絵 (QPainter で描き、3D では VTK のテクスチャにする) ---------------------------
+@functools.lru_cache(maxsize=None)
 def label_font(ratio: float = 1.0) -> QtGui.QFont:
     font = ui_font(QtGui.QFont())
     font.setWeight(QtGui.QFont.DemiBold)
@@ -232,10 +204,14 @@ def label_font(ratio: float = 1.0) -> QtGui.QFont:
     return font
 
 
-def label_rect(text: str, center: QtCore.QPointF, ratio: float = 1.0) -> QtCore.QRectF:
+@functools.lru_cache(maxsize=1024)
+def label_size(text: str, ratio: float = 1.0) -> tuple[float, float]:
     fm = QtGui.QFontMetricsF(label_font(ratio))
-    w = fm.horizontalAdvance(text) + 14 * ratio
-    h = fm.height() + 5 * ratio
+    return fm.horizontalAdvance(text) + 14 * ratio, fm.height() + 5 * ratio
+
+
+def label_rect(text: str, center: QtCore.QPointF, ratio: float = 1.0) -> QtCore.QRectF:
+    w, h = label_size(text, ratio)
     return QtCore.QRectF(center.x() - w / 2, center.y() - h / 2, w, h)
 
 
@@ -258,12 +234,11 @@ def paint_label(p: QtGui.QPainter, rect: QtCore.QRectF, text: str, ratio: float 
 
 
 def label_image(text: str, ratio: float = 1.0) -> QtGui.QImage:
-    rect = label_rect(text, QtCore.QPointF(0, 0), ratio)
-    w, h = int(math.ceil(rect.width())) + 2, int(math.ceil(rect.height())) + 2
-    img = QtGui.QImage(w, h, QtGui.QImage.Format_RGBA8888)
+    w, h = label_size(text, ratio)
+    img = QtGui.QImage(int(math.ceil(w)) + 2, int(math.ceil(h)) + 2, QtGui.QImage.Format_RGBA8888)
     img.fill(QtCore.Qt.transparent)
     p = QtGui.QPainter(img)
-    paint_label(p, QtCore.QRectF(1, 1, rect.width(), rect.height()), text, ratio)
+    paint_label(p, QtCore.QRectF(1, 1, w, h), text, ratio)
     p.end()
     return img
 
@@ -271,25 +246,21 @@ def label_image(text: str, ratio: float = 1.0) -> QtGui.QImage:
 def _icon_path(kind: str, s: float) -> QtGui.QPainterPath:
     """24 の格子で描くアイコン (s = 1 格子の大きさ)。"""
     path = QtGui.QPainterPath()
-    if kind == MEASURE:
-        # 斜めに置いた定規と目盛り
+    if kind == MEASURE:                    # 斜めに置いた定規と目盛り
         t = QtGui.QTransform()
         t.translate(12 * s, 12 * s)
         t.rotate(-45)
         body = QtGui.QPainterPath()
         body.addRoundedRect(QtCore.QRectF(-10 * s, -3.6 * s, 20 * s, 7.2 * s), 1.2 * s, 1.2 * s)
         for i, x in enumerate(np.linspace(-6.5, 6.5, 6)):
-            length = 3.0 if i % 2 == 0 else 1.8
             body.moveTo(x * s, -3.6 * s)
-            body.lineTo(x * s, (-3.6 + length) * s)
+            body.lineTo(x * s, (-3.6 + (3.0 if i % 2 == 0 else 1.8)) * s)
         path.addPath(t.map(body))
-    else:
-        # カメラ (保存した視点)
+    else:                                  # カメラ (保存した視点)
         path.addRoundedRect(QtCore.QRectF(3 * s, 7.5 * s, 18 * s, 12 * s), 2 * s, 2 * s)
         path.moveTo(8.5 * s, 7.5 * s)
-        path.lineTo(10 * s, 5 * s)
-        path.lineTo(14 * s, 5 * s)
-        path.lineTo(15.5 * s, 7.5 * s)
+        for x, y in ((10, 5), (14, 5), (15.5, 7.5)):
+            path.lineTo(x * s, y * s)
         path.addEllipse(QtCore.QPointF(12 * s, 13.5 * s), 3.4 * s, 3.4 * s)
     return path
 
@@ -314,9 +285,8 @@ def button_image(kind: str, active: bool, hover: bool, px: int = 96) -> QtGui.QI
     p.setPen(pen)
     p.setBrush(fill)
     p.drawRoundedRect(QtCore.QRectF(0.8 * s, 0.8 * s, 22.4 * s, 22.4 * s), 4.5 * s, 4.5 * s)
-    pen = QtGui.QPen(QtGui.QColor(icon), 1.6 * s, QtCore.Qt.SolidLine,
-                     QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
-    p.setPen(pen)
+    p.setPen(QtGui.QPen(QtGui.QColor(icon), 1.6 * s, QtCore.Qt.SolidLine,
+                        QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
     p.setBrush(QtCore.Qt.NoBrush)
     p.translate(2.4 * s, 2.4 * s)          # アイコンは 24 格子の 0.8 倍の大きさで真ん中に
     p.scale(0.8, 0.8)
@@ -330,46 +300,40 @@ def _rgb(color: str) -> tuple[float, float, float]:
     return c.redF(), c.greenF(), c.blueF()
 
 
-def _matrix(m: vtk.vtkMatrix4x4) -> np.ndarray:
-    return np.array([[m.GetElement(r, c) for c in range(4)] for r in range(4)])
-
-
-def _quad(x0, y0, x1, y1) -> vtk.vtkPolyData:
-    """テクスチャを貼る四角 (点の座標はそのまま、テクスチャ座標は 0..1)。"""
-    points = vtk.vtkPoints()
-    for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
-        points.InsertNextPoint(x, y, 0)
+def _set_shapes(poly: vtk.vtkPolyData, points, size: int, lines: bool = False):
+    """表示座標の点 (N x 2) を size 点ずつの線 (lines) か面にして poly に入れる。"""
+    pts = np.zeros((len(points), 3))
+    if len(pts):
+        pts[:, :2] = points
+    vpts = vtk.vtkPoints()
+    vpts.SetData(numpy_support.numpy_to_vtk(pts, deep=True))
     cells = vtk.vtkCellArray()
-    cells.InsertNextCell(4, [0, 1, 2, 3])
-    tcoords = vtk.vtkFloatArray()
-    tcoords.SetNumberOfComponents(2)
-    for t in ((0, 0), (1, 0), (1, 1), (0, 1)):
-        tcoords.InsertNextTuple(t)
-    poly = vtk.vtkPolyData()
-    poly.SetPoints(points)
-    poly.SetPolys(cells)
-    poly.GetPointData().SetTCoords(tcoords)
-    return poly
+    cells.SetData(size, numpy_support.numpy_to_vtkIdTypeArray(
+        np.arange(len(pts), dtype=np.int64), deep=True))
+    poly.SetPoints(vpts)
+    (poly.SetLines if lines else poly.SetPolys)(cells)
+    poly.Modified()
 
 
-# ============================================================================
-# 3D の計測
-# ============================================================================
+def _circles(centers: np.ndarray, radius: float) -> np.ndarray:
+    return (np.asarray(centers, float).reshape(-1, 1, 2) + radius * _CIRCLE).reshape(-1, 2)
+
+
+# -- 3D の計測 ------------------------------------------------------------------
 class Anchor:
     """クリックした点。サーフェスに付いて動くよう、そのアクタの座標でも覚えておく。"""
 
     def __init__(self, world, actor=None):
         self.world = np.asarray(world, float)
         self.actor = actor
-        self.local = None
-        if actor is not None:
-            inv = np.linalg.inv(_matrix(actor.GetMatrix()))
-            self.local = (inv @ np.append(self.world, 1.0))[:3]
+        self.local = None if actor is None else \
+            (np.linalg.inv(vtk_matrix(actor.GetMatrix())) @ np.append(self.world, 1.0))[:3]
 
     def position(self, renderer) -> np.ndarray:
         """いまの位置。アクタが消えていたら (作り直されたら) 最後に分かっていた位置。"""
         if self.actor is not None and renderer.HasViewProp(self.actor):
-            self.world = (_matrix(self.actor.GetMatrix()) @ np.append(self.local, 1.0))[:3]
+            m = vtk_matrix(self.actor.GetMatrix())
+            self.world = m[:3, :3] @ self.local + m[:3, 3]
         return self.world
 
 
@@ -389,22 +353,19 @@ class Measure3D:
         self.on_change = None             # 計測が増えたり消えたりしたときに呼ぶ
         self._press = None                # 計測中に押した場所 (まだクリックかドラッグか分からない)
         self._dragging = False
-        self._pressed_button = None
-        self._hover_button = None
-        self._cursor = None
+        self._pressed_button = self._hover_button = None
         self._labels: list[vtk.vtkTexturedActor2D] = []
-        self._label_cache: dict[tuple[str, float], vtk.vtkTexture] = {}
-        self._locators: dict[int, tuple[int, vtk.vtkAbstractCellLocator]] = {}
+        self._label_shown: list = []      # 札ごとにいま貼っているテクスチャ
+        self._label_cache: dict = {}      # (字, 倍率) -> (テクスチャ, 幅, 高さ)
+        self._label_quads: dict = {}      # (幅, 高さ) -> 札の四角
+        self._locators: dict = {}
         self._flight = None
 
         # 線・点・札を描くレンダラー
         self.overlay = vtk.vtkRenderer()
         self.overlay.InteractiveOff()
         self.overlay.SetLayer(2)
-        self._lines = vtk.vtkPolyData()
-        self._dots = vtk.vtkPolyData()
-        self._rings = vtk.vtkPolyData()
-        self._band = vtk.vtkPolyData()
+        self._lines, self._dots, self._rings, self._band = (vtk.vtkPolyData() for _ in range(4))
         self._outline = self._add_2d(self._lines, OUTLINE_COLOR, 0.75)
         self._line = self._add_2d(self._lines, MEASURE_COLOR, 1.0)
         self._band_actor = self._add_2d(self._band, MEASURE_COLOR, 0.7)
@@ -418,20 +379,13 @@ class Measure3D:
         self._button_tex = {(kind, a, h): _texture(button_image(kind, a, h))
                             for kind in (MEASURE, VIEWS) for a in (False, True)
                             for h in (False, True)}
-        span = BUTTON / (2 * BUTTON + BUTTON_GAP)
         self._button_actors = {}
-        for kind, (x0, x1) in ((MEASURE, (0.0, span)), (VIEWS, (1.0 - span, 1.0))):
-            coord = vtk.vtkCoordinate()
-            coord.SetCoordinateSystemToNormalizedViewport()
-            mapper = vtk.vtkPolyDataMapper2D()
-            mapper.SetInputData(_quad(x0, 0.0, x1, 1.0))
-            mapper.SetTransformCoordinate(coord)
-            actor = vtk.vtkTexturedActor2D()
-            actor.SetMapper(mapper)
+        for kind, (x0, x1) in ((MEASURE, (0.0, BUTTON_SPAN)), (VIEWS, (1.0 - BUTTON_SPAN, 1.0))):
+            actor, _ = textured_quad(rect=(x0, 0.0, x1, 1.0), normalized=True)
+            actor.VisibilityOn()
             self.buttons.AddViewProp(actor)
             self._button_actors[kind] = actor
         self._update_buttons()
-
 
         # ボタンはイベントの処理を終えてから動かす (メニューを開くと閉じるまで戻らないため)。
         # 3D ビューの子にして、ウィンドウと一緒に消えるようにする
@@ -493,7 +447,7 @@ class Measure3D:
         self.timer.stop()
         self._button_timer.stop()
         self._queued_button = None
-        self._release_picks()
+        self._locators = {}
         self._flight = None
         for obj, tag in self._observers:
             try:
@@ -516,30 +470,25 @@ class Measure3D:
         mapper.SetInputData(poly)
         actor = vtk.vtkActor2D()
         actor.SetMapper(mapper)
-        prop = actor.GetProperty()
-        prop.SetColor(*_rgb(color))
-        prop.SetOpacity(opacity)
+        actor.GetProperty().SetColor(*_rgb(color))
+        actor.GetProperty().SetOpacity(opacity)
         self.overlay.AddViewProp(actor)
         return actor
 
     # -- 描画のたびに --------------------------------------------------------
-    def _pixel_ratio(self) -> float:
-        """VTK の座標は実ピクセル (Retina では論理ピクセルの 2 倍)。"""
-        try:
-            return float(self.interactor.devicePixelRatioF())
-        except Exception:                              # noqa: BLE001
-            return 1.0
+    def _project(self, world: np.ndarray):
+        """世界座標の点 (N x 3) がカメラの前にあるか (N) と、表示座標 (N x 2、下が 0)。"""
+        ren = self.viewer.renderer
+        cam = ren.GetActiveCamera()
+        front = (world - cam.GetPosition()) @ np.asarray(cam.GetDirectionOfProjection()) > 0
+        mat = vtk_matrix(cam.GetCompositeProjectionTransformMatrix(
+            ren.GetTiledAspectRatio(), -1, 1))
+        return front, project_points(mat, self.window.GetSize(), ren.GetViewport(), world)
 
     def _display(self, world) -> np.ndarray | None:
         """世界座標の点の画面上の位置 (VTK の向き、下が 0)。カメラの後ろなら None。"""
-        cam = self.viewer.renderer.GetActiveCamera()
-        if np.dot(np.asarray(world) - np.asarray(cam.GetPosition()),
-                  np.asarray(cam.GetDirectionOfProjection())) <= 0:
-            return None
-        ren = self.viewer.renderer
-        ren.SetWorldPoint(*world, 1.0)
-        ren.WorldToDisplay()
-        return np.asarray(ren.GetDisplayPoint()[:2], float)
+        front, disp = self._project(np.asarray(world, float).reshape(1, 3))
+        return disp[0] if front[0] else None
 
     def _sync(self, *_):
         """ボタンの置き場所と、線・点・札の画面上の位置を描く前に決め直す。"""
@@ -547,29 +496,28 @@ class Measure3D:
         w, h = self.window.GetSize()
         if w <= 0 or h <= 0:
             return
-        ratio = self._pixel_ratio()
+        ratio = pixel_ratio(self.interactor)
         self._place_buttons(w, h, ratio)
-
-        segments = []
-        for a, b in self.measurements:
-            if not (self._shown(a) and self._shown(b)):
-                continue                   # 計測は残し、見えていない間は描かない
-            pa, pb = a.position(self.viewer.renderer), b.position(self.viewer.renderer)
-            da, db = self._display(pa), self._display(pb)
-            if da is not None and db is not None:
-                segments.append((da, db, format_mm(float(np.linalg.norm(pb - pa)))))
-        ends = [p for da, db, _ in segments for p in (da, db)]
+        # 計測は残し、見えていない間は描かない
+        anchors = [p for a, b in self.measurements if self._shown(a) and self._shown(b)
+                   for p in (a, b)]
+        n = len(anchors)
         if self.pending is not None and self._shown(self.pending):
-            dp = self._display(self.pending.position(self.viewer.renderer))
-            if dp is not None:
-                ends.append(dp)
-        self._set_lines(self._lines, [(da, db) for da, db, _ in segments])
-        self._set_dots(self._dots, ends, DOT_RADIUS * ratio)
-        self._set_dots(self._rings, ends, (DOT_RADIUS + 1.5) * ratio)
+            anchors.append(self.pending)
+        world = np.array([p.position(self.viewer.renderer) for p in anchors]).reshape(-1, 3)
+        front, disp = self._project(world)
+        both = front[:n:2] & front[1:n:2]
+        starts, ends = disp[:n:2][both], disp[1:n:2][both]
+        dist = np.linalg.norm(world[1:n:2][both] - world[:n:2][both], axis=1)
+        segments = np.stack([starts, ends], 1).reshape(-1, 2)
+        dots = np.vstack([segments, disp[n:][front[n:]]])
+        _set_shapes(self._lines, segments, 2, lines=True)
+        _set_shapes(self._dots, _circles(dots, DOT_RADIUS * ratio), DOT_SIDES)
+        _set_shapes(self._rings, _circles(dots, (DOT_RADIUS + 1.5) * ratio), DOT_SIDES)
         for actor, width in ((self._outline, LINE_WIDTH + 2.5), (self._line, LINE_WIDTH),
                              (self._band_actor, 1.5)):
             actor.GetProperty().SetLineWidth(width * ratio)
-        self._sync_labels(segments, ratio)
+        self._sync_labels(starts, ends, [format_mm(d) for d in dist], ratio)
 
     def button_rect(self, view_w: float, view_h: float) -> tuple:
         """キューブの下のボタンの四角 (論理ピクセル、左上が 0)。button_rect() を参照。"""
@@ -577,35 +525,9 @@ class Measure3D:
 
     def _place_buttons(self, w: int, h: int, ratio: float):
         x, y, bw, bh = (v * ratio for v in self.button_rect(w / ratio, h / ratio))
-        x0, top = x, h - y                 # VTK の向き (下が 0) に直す
-        y0 = top - bh
-        self.buttons.SetViewport(max(0.0, x0 / w), max(0.0, y0 / h),
-                                 min(1.0, (x0 + bw) / w), min(1.0, top / h))
-
-    @staticmethod
-    def _set_lines(poly: vtk.vtkPolyData, segments):
-        points = vtk.vtkPoints()
-        lines = vtk.vtkCellArray()
-        for a, b in segments:
-            i = points.InsertNextPoint(a[0], a[1], 0)
-            j = points.InsertNextPoint(b[0], b[1], 0)
-            lines.InsertNextCell(2, [i, j])
-        poly.SetPoints(points)
-        poly.SetLines(lines)
-        poly.Modified()
-
-    @staticmethod
-    def _set_dots(poly: vtk.vtkPolyData, centers, radius: float, sides: int = 20):
-        points = vtk.vtkPoints()
-        polys = vtk.vtkCellArray()
-        angles = np.linspace(0, 2 * np.pi, sides, endpoint=False)
-        for c in centers:
-            ids = [points.InsertNextPoint(c[0] + radius * np.cos(a), c[1] + radius * np.sin(a), 0)
-                   for a in angles]
-            polys.InsertNextCell(len(ids), ids)
-        poly.SetPoints(points)
-        poly.SetPolys(polys)
-        poly.Modified()
+        top = h - y                        # VTK の向き (下が 0) に直す
+        self.buttons.SetViewport(max(0.0, x / w), max(0.0, (top - bh) / h),
+                                 min(1.0, (x + bw) / w), min(1.0, top / h))
 
     def _label_texture(self, text: str, ratio: float):
         key = (text, ratio)
@@ -616,23 +538,29 @@ class Measure3D:
             self._label_cache[key] = (_texture(img), img.width(), img.height())
         return self._label_cache[key]
 
-    def _sync_labels(self, segments, ratio: float):
-        while len(self._labels) < len(segments):
+    def _sync_labels(self, starts, ends, texts, ratio: float):
+        """距離の札を線の真ん中の上に置く。絵と四角は変わったときだけ貼り替える。"""
+        while len(self._labels) < len(texts):
             actor = vtk.vtkTexturedActor2D()
             actor.SetMapper(vtk.vtkPolyDataMapper2D())
             self.overlay.AddViewProp(actor)
             self._labels.append(actor)
+            self._label_shown.append(None)
+        looks = [self._label_texture(text, ratio) for text in texts]
+        sizes = np.array([look[1:] for look in looks], float).reshape(-1, 2)
+        corners = (starts + ends) / 2 + label_offset(starts, ends, sizes, 6 * ratio) - sizes / 2
         for i, actor in enumerate(self._labels):
-            if i >= len(segments):
+            if i >= len(texts):
                 actor.VisibilityOff()
                 continue
-            da, db, text = segments[i]
-            tex, w, h = self._label_texture(text, ratio)
-            c = (da + db) / 2 + label_offset(da, db, (w, h), 6 * ratio)
-            x0, y0 = int(round(c[0] - w / 2)), int(round(c[1] - h / 2))
-            actor.GetMapper().SetInputData(_quad(0, 0, w, h))
-            actor.SetTexture(tex)
-            actor.SetDisplayPosition(x0, y0)
+            tex, w, h = looks[i]
+            if self._label_shown[i] is not tex:
+                self._label_shown[i] = tex
+                if (w, h) not in self._label_quads:
+                    self._label_quads[(w, h)] = quad_polydata(0, 0, w, h)
+                actor.GetMapper().SetInputData(self._label_quads[(w, h)])
+                actor.SetTexture(tex)
+            actor.SetDisplayPosition(int(round(corners[i, 0])), int(round(corners[i, 1])))
             actor.VisibilityOn()
 
     # -- 計測 -----------------------------------------------------------------
@@ -649,18 +577,17 @@ class Measure3D:
         self._update_cursor()
         self.viewer.render()
 
+    def _clear_band(self):
+        self._band.Initialize()
+        self._band.Modified()
+
     def clear(self):
         self.measurements = []
         self.pending = None
-        self._band.Initialize()
-        self._band.Modified()
-        self._release_picks()
+        self._clear_band()
+        self._locators = {}                # 消えたメッシュを持ち続けないように
         self.viewer.render()
         self._changed()
-
-    def _release_picks(self):
-        """拾う対象と面の索引を手放す (消えたメッシュを持ち続けないように)。"""
-        self._locators = {}
 
     @staticmethod
     def _shown(anchor: Anchor) -> bool:
@@ -679,13 +606,12 @@ class Measure3D:
                 inputs = {id(a.GetMapper().GetInput()) for a in self._surface_actors()
                           if a.GetMapper() is not None}
                 if any(key not in inputs for key in self._locators):
-                    self._release_picks()
+                    self._locators = {}
             return
         self.measurements, self.pending = keep, pending
         if pending is None:
-            self._band.Initialize()
-            self._band.Modified()
-        self._release_picks()
+            self._clear_band()
+        self._locators = {}
         self._changed()
 
     def _changed(self):
@@ -702,17 +628,17 @@ class Measure3D:
         return [a for a in found if a.GetVisibility() and a.GetPickable()]
 
     def _locator(self, data) -> vtk.vtkAbstractCellLocator | None:
-        """大きなメッシュでもクリックがすぐ当たるよう、面の索引を作っておく。"""
+        """大きなメッシュでもクリックがすぐ当たるよう面の索引を作り、メッシュが変わるまで使い回す。
+        小さなメッシュには作らない (索引を使うと、端やその近くで当たり方が変わる)。"""
         if not isinstance(data, vtk.vtkDataSet) or data.GetNumberOfCells() < 5000:
             return None
-        key = id(data)
-        cached = self._locators.get(key)
+        cached = self._locators.get(id(data))
         if cached is not None and cached[0] == data.GetMTime() and cached[2] is data:
             return cached[1]
         loc = vtk.vtkStaticCellLocator()
         loc.SetDataSet(data)
         loc.BuildLocator()
-        self._locators[key] = (data.GetMTime(), loc, data)
+        self._locators[id(data)] = (data.GetMTime(), loc, data)
         return loc
 
     def pick(self, x: int, y: int):
@@ -748,8 +674,7 @@ class Measure3D:
             first, self.pending = self.pending, None
             if np.linalg.norm(anchor.world - first.world) > 1e-6:
                 self.measurements.append((first, anchor))
-            self._band.Initialize()
-            self._band.Modified()
+            self._clear_band()
         self._changed()
         self.viewer.render()
         return True
@@ -766,12 +691,9 @@ class Measure3D:
         x0, _, x1, _ = self.buttons.GetViewport()
         w, _ = self.window.GetSize()
         nx = (x - x0 * w) / max(1.0, (x1 - x0) * w)
-        span = BUTTON / (2 * BUTTON + BUTTON_GAP)
-        if nx <= span:
+        if nx <= BUTTON_SPAN:
             return MEASURE
-        if nx >= 1.0 - span:
-            return VIEWS
-        return None                    # 2 つのボタンのすき間
+        return VIEWS if nx >= 1.0 - BUTTON_SPAN else None     # 真ん中は 2 つのすき間
 
     def _fire_button(self):
         button, self._queued_button = self._queued_button, None
@@ -788,12 +710,10 @@ class Measure3D:
         x, y = self.interactor.GetEventPosition()
         self._press = None
         self._dragging = False
-        button = self.button_at(x, y)
-        if button is not None:
-            self._pressed_button = button
+        self._pressed_button = self.button_at(x, y)
+        if self._pressed_button is not None:
             self._abort(self._press_tag, True)
             return
-        self._pressed_button = None
         if self.active and not self._cube_hit(x, y):
             if self.cube is not None:
                 self.cube.cancel()
@@ -817,7 +737,7 @@ class Measure3D:
             press, self._press = self._press, None
             self._abort(self._release_tag, True)
             # 動かした分の移動イベントが届かなかったときも、離した場所で見分ける
-            if math.hypot(x - press[0], y - press[1]) <= DRAG_PX * self._pixel_ratio():
+            if math.hypot(x - press[0], y - press[1]) <= DRAG_PX * pixel_ratio(self.interactor):
                 self.click(x, y)
             return
         self._press = None
@@ -829,13 +749,11 @@ class Measure3D:
     def _on_move(self, *_):
         x, y = self.interactor.GetEventPosition()
         started = False
-        if self._press is not None and not self._dragging:
-            ratio = self._pixel_ratio()
-            if math.hypot(x - self._press[0], y - self._press[1]) > DRAG_PX * ratio:
-                # クリックではなくドラッグだった: 元の回転をここから始める
-                self._dragging = True
-                self.style.OnLeftButtonDown()
-                started = True
+        if self._press is not None and not self._dragging and math.hypot(
+                x - self._press[0], y - self._press[1]) > DRAG_PX * pixel_ratio(self.interactor):
+            # クリックではなくドラッグだった: 元の回転をここから始める
+            self._dragging = started = True
+            self.style.OnLeftButtonDown()
         # ビューキューブがいれば、この移動はもう (回転の前に) 元に渡されている。
         # 回転を始めた移動だけは、ここでもう一度渡して回し始める
         if self._forward["MouseMoveEvent"] or started:
@@ -848,8 +766,7 @@ class Measure3D:
     def _on_leave(self, *_):
         self._set_hover_button(None)
         if self.pending is not None:
-            self._band.Initialize()
-            self._band.Modified()
+            self._clear_band()
             self.viewer.render()
         if self._forward["LeaveEvent"]:
             self.style.OnLeave()
@@ -861,7 +778,7 @@ class Measure3D:
         start = None if busy or not self._shown(self.pending) \
             or self._cube_hit(x, y) or self.button_at(x, y) else \
             self._display(self.pending.position(self.viewer.renderer))
-        self._set_lines(self._band, [] if start is None else [(start, (x, y))])
+        _set_shapes(self._band, [] if start is None else [start, (x, y)], 2, lines=True)
         if not busy:                   # 回している最中は回転のほうが描き直す
             self.viewer.render()
 
@@ -881,10 +798,8 @@ class Measure3D:
             shape = QtCore.Qt.ArrowCursor
         elif self.button_at(x, y) is not None or self._cube_hit(x, y):
             shape = QtCore.Qt.PointingHandCursor
-        elif self.active:
-            shape = QtCore.Qt.CrossCursor
         else:
-            shape = QtCore.Qt.ArrowCursor
+            shape = QtCore.Qt.CrossCursor if self.active else QtCore.Qt.ArrowCursor
         if self.interactor.cursor().shape() != shape:
             self.interactor.setCursor(QtGui.QCursor(shape))
 
@@ -897,9 +812,8 @@ class Measure3D:
         """ボタンの左下 (メニューを出す場所) の画面座標。"""
         x0, y0, x1, _ = self.buttons.GetViewport()
         w, h = self.window.GetSize()
-        ratio = self._pixel_ratio()
-        span = BUTTON / (2 * BUTTON + BUTTON_GAP)
-        left = x0 if kind == MEASURE else x0 + (x1 - x0) * (1 - span)
+        ratio = pixel_ratio(self.interactor)
+        left = x0 if kind == MEASURE else x0 + (x1 - x0) * (1 - BUTTON_SPAN)
         local = QtCore.QPoint(int(left * w / ratio), int((h - y0 * h) / ratio) + 2)
         return self.interactor.mapToGlobal(local)
 
@@ -957,9 +871,7 @@ class Measure3D:
         self.viewer.render()
 
 
-# ============================================================================
-# 2D 断面の計測
-# ============================================================================
+# -- 2D 断面の計測 ----------------------------------------------------------------
 class _SliceOverlay(QtWidgets.QWidget):
     """断面の画像の上に重ねて計測を描く、透明でクリックを通す部品。"""
 
@@ -978,13 +890,10 @@ class _SliceOverlay(QtWidgets.QWidget):
 class Measure2D(QtCore.QObject):
     """2D 断面 (元コードの Viewer2D と、4 分割の断面) で 2 点の距離を測る。
 
-    断面の画像 (キャンバス) ごとに、キーで見分ける。元の viewer2d のキャンバスは
-    軸の番号 (0, 1, 2)、あとから足したもの (4 分割) は (名前, 軸) をキーにする。
-    計測は断面の上の mm の座標 (軸、断面の位置、面内の 2 点) で持つので、どの
-    キャンバスで測ったかによらず、同じ断面 (向きと位置) を出しているキャンバスには
-    すべて出る。4 分割の Axial で測った計測は、3D + 断面に戻して同じ断面を出せば
-    そこにも出る (逆も同じ)。別の断面に動かすと出さず、戻すとまた出る。
-    画素が何 mm かは、キャンバスごとに、その画像を描いた Viewer2D の範囲から求める。
+    キャンバスはキーで見分ける: 元の viewer2d は軸の番号 (0, 1, 2)、あとから足したもの (4 分割)
+    は (名前, 軸)。計測は断面の上の mm の座標で持つので、どこで測ったかによらず、同じ断面
+    (向きと位置) を出しているキャンバスすべてに出る。画素の mm は、キャンバスごとに、その画像を
+    描いた Viewer2D の範囲から求める。
     """
 
     def __init__(self, viewer2d):
@@ -1000,9 +909,8 @@ class Measure2D(QtCore.QObject):
         self.axes: dict = {}               # キー -> 断面の軸
         self.viewers: dict = {}            # キー -> その画像を描く Viewer2D
         self.overlays: dict = {}
-        # 画像ごとの (断面の位置, 面内の範囲, 幅, 高さ)。画像を置いたときに覚える。
-        # 元コードは描き直しに失敗すると前の画像を残すので、今のボリュームから
-        # 計算し直すと、残った画像と食い違う
+        # 画像ごとの (断面の位置, 面内の範囲, 幅, 高さ)。画像を置いたときに覚える。元コードは
+        # 描き直しに失敗すると前の画像を残すので、今のボリュームから求め直すと食い違う
         self.geometry: dict = {}
         self._detached = False
         self.add_viewer(viewer2d)
@@ -1010,8 +918,7 @@ class Measure2D(QtCore.QObject):
     def add_viewer(self, viewer, name=None, axes=None) -> list:
         """Viewer2D のキャンバスで測れるようにする。足したキャンバスのキーを返す。
 
-        name を付けると (name, 軸) をキーにする (元の viewer2d と見分けるため)。
-        axes を渡すと、その軸のキャンバスだけを使う (4 分割の断面は 1 面しか描かない)。
+        name を付けると (name, 軸) をキーにする。axes を渡すとその軸のキャンバスだけを使う。
         """
         ref = weakref.ref(self)
         keys = []
@@ -1065,10 +972,8 @@ class Measure2D(QtCore.QObject):
         return keys
 
     def detach(self):
-        """キャンバスから外す (ウィンドウを閉じるとき)。
-
-        閉じる途中で部品が先に消えても、残ったキャンバスのイベントや描画が
-        消えた部品に触らないようにする (PyQt の例外はアプリごと落とす)。
+        """キャンバスから外す (ウィンドウを閉じるとき)。閉じる途中で部品が先に消えても、残った
+        キャンバスのイベントや描画が消えた部品に触らないようにする (PyQt の例外はアプリごと落とす)。
         """
         if self._detached:
             return
@@ -1152,9 +1057,8 @@ class Measure2D(QtCore.QObject):
         if shown is None or shown.isNull():
             return None
         size = QtCore.QSizeF(shown.size()) / max(shown.devicePixelRatioF(), 1e-6)
-        area = QtCore.QRectF(canvas.contentsRect())
-        return QtCore.QRectF(area.center().x() - size.width() / 2,
-                             area.center().y() - size.height() / 2,
+        center = QtCore.QRectF(canvas.contentsRect()).center()
+        return QtCore.QRectF(center.x() - size.width() / 2, center.y() - size.height() / 2,
                              size.width(), size.height())
 
     def to_plane(self, key, pos: QtCore.QPointF):
@@ -1204,8 +1108,7 @@ class Measure2D(QtCore.QObject):
             return False
         axis = self.axes[key]
         position, uv = hit
-        if self.pending is None or self.pending["axis"] != axis \
-                or abs(self.pending["position"] - position) > POSITION_TOL:
+        if not self._on_slice(self.pending, axis, position):
             self.pending = {"axis": axis, "position": position, "a": uv}
         else:
             first, self.pending = self.pending, None
@@ -1215,6 +1118,11 @@ class Measure2D(QtCore.QObject):
             self.on_change()
         self._repaint()
         return True
+
+    @staticmethod
+    def _on_slice(item, axis, position) -> bool:
+        return item is not None and item["axis"] == axis \
+            and abs(item["position"] - position) <= POSITION_TOL
 
     def _repaint(self):
         for overlay in self.overlays.values():
@@ -1247,24 +1155,17 @@ class Measure2D(QtCore.QObject):
         rect = self.image_rect(self.canvases.get(key))
         if info is None or rect is None or (not self.measurements and self.pending is None):
             return
-        axis = self.axes[key]
-        position = info[0]
-        here = [m for m in self.measurements
-                if m["axis"] == axis and abs(m["position"] - position) <= POSITION_TOL]
-        pending = self.pending if (self.pending is not None and self.pending["axis"] == axis
-                                   and abs(self.pending["position"] - position)
-                                   <= POSITION_TOL) else None
+        axis, position = self.axes[key], info[0]
+        here = [m for m in self.measurements if self._on_slice(m, axis, position)]
+        pending = self.pending if self._on_slice(self.pending, axis, position) else None
         if not here and pending is None:
             return
         p = QtGui.QPainter(widget)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         p.setClipRect(rect)
-        segments = []
-        for m in here:
-            a = self.to_canvas(key, m["a"], info, rect)
-            b = self.to_canvas(key, m["b"], info, rect)
-            dist = math.hypot(m["b"][0] - m["a"][0], m["b"][1] - m["a"][1])
-            segments.append((a, b, format_mm(dist)))
+        segments = [(self.to_canvas(key, m["a"], info, rect), self.to_canvas(key, m["b"], info, rect),
+                     format_mm(math.hypot(m["b"][0] - m["a"][0], m["b"][1] - m["a"][1])))
+                    for m in here]
         ends = [q for a, b, _ in segments for q in (a, b)]
         if pending is not None:
             start = self.to_canvas(key, pending["a"], info, rect)
@@ -1284,27 +1185,18 @@ class Measure2D(QtCore.QObject):
             for c in ends:
                 p.drawEllipse(c, radius, radius)
         p.setClipping(False)
-        for a, b, text in segments:
+        if segments:
             # Qt は下向きが正なので、上向きのずれは y を反転して使う
-            box = label_rect(text, QtCore.QPointF(0, 0))
-            off = label_offset((a.x(), -a.y()), (b.x(), -b.y()), (box.width(), box.height()))
-            center = QtCore.QPointF((a.x() + b.x()) / 2 + off[0], (a.y() + b.y()) / 2 - off[1])
-            paint_label(p, label_rect(text, center), text)
+            ab = np.array([(a.x(), -a.y(), b.x(), -b.y()) for a, b, _ in segments])
+            offsets = label_offset(ab[:, :2], ab[:, 2:], [label_size(t) for _, _, t in segments])
+            for (a, b, text), off in zip(segments, offsets):
+                center = QtCore.QPointF((a.x() + b.x()) / 2 + off[0],
+                                        (a.y() + b.y()) / 2 - off[1])
+                paint_label(p, label_rect(text, center), text)
         p.end()
 
 
-# ============================================================================
-# まとめ役: 表示メニュー、ショートカット、名前付きビューの保存
-# ============================================================================
-def view_menu(window: QtWidgets.QMainWindow) -> QtWidgets.QMenu:
-    """「表示」メニュー (ほかの機能も使うので、あればそれを使い、無ければ作る)。"""
-    for action in window.menuBar().actions():
-        menu = action.menu()
-        if menu is not None and action.text().replace("&", "") == VIEW_MENU_TITLE:
-            return menu
-    return window.menuBar().addMenu(VIEW_MENU_TITLE)
-
-
+# -- まとめ役: 表示メニュー、ショートカット、名前付きビューの保存 ---------------------
 class MeasureController(QtCore.QObject):
     # セッションに保存される名前付きビューを利用者が変えた (保存・削除)。
     # 題名の未保存の印 (window_title.py) がこれを聞く。復元で取り込んだときは出さない
@@ -1349,8 +1241,7 @@ class MeasureController(QtCore.QObject):
         if on:
             # 移動ハンドル (move_gizmo.py) をドラッグしている途中なら、動かさずに取り消す。
             # 計測中のハンドルは隠れて押せなくなる (MoveGizmo.measuring)
-            gizmo = getattr(self.window, "move_gizmo", None)
-            cancel = getattr(gizmo, "cancel_drag", None)
+            cancel = getattr(getattr(self.window, "move_gizmo", None), "cancel_drag", None)
             if callable(cancel):
                 cancel()
         self.tool3d.set_active(on)
@@ -1373,9 +1264,8 @@ class MeasureController(QtCore.QObject):
         self._update_clear()
 
     def _update_clear(self):
-        any_2d = self.tool2d is not None and bool(self.tool2d.measurements or self.tool2d.pending)
-        self.clear_action.setEnabled(
-            bool(self.tool3d.measurements or self.tool3d.pending) or any_2d)
+        tools = [t for t in (self.tool3d, self.tool2d) if t is not None]
+        self.clear_action.setEnabled(any(t.measurements or t.pending for t in tools))
 
     def on_button(self, kind: str):
         if kind == MEASURE:
@@ -1425,9 +1315,8 @@ class MeasureController(QtCore.QObject):
     def save_current(self):
         name, ok = QtWidgets.QInputDialog.getText(
             self.window, "視点を保存", "名前:", text=next_view_name(self.views))
-        name = name.strip()
-        if ok and name:
-            self.save_view(name)
+        if ok and name.strip():
+            self.save_view(name.strip())
 
     def save_view(self, name: str) -> bool:
         camera = clean_camera(self.tool3d.viewer.save_camera())
@@ -1441,24 +1330,20 @@ class MeasureController(QtCore.QObject):
 
     def _set_views(self, views: list[dict]):
         """利用者の操作で一覧を変える。変わったときだけ保存し、知らせる。"""
-        if views == self.views:
-            return
-        self.views = views
-        self._store_views()
-        self.session_changed.emit()
+        if views != self.views:
+            self.views = views
+            self._store_views()
+            self.session_changed.emit()
 
     def go(self, name: str) -> bool:
         view = next((v for v in self.views if v["name"] == name), None)
-        if view is None:
-            return False
-        self.tool3d.fly_to(view["camera"])
-        return True
+        if view is not None:
+            self.tool3d.fly_to(view["camera"])
+        return view is not None
 
     # -- セッション -----------------------------------------------------------
     def add_to_settings(self, d: dict) -> dict:
-        d = dict(d)
-        d[SESSION_KEY] = [dict(v) for v in self.views]
-        return d
+        return {**d, SESSION_KEY: [dict(v) for v in self.views]}
 
     def take_from_settings(self, d: dict):
         incoming = clean_views(d.get(SESSION_KEY)) if isinstance(d, dict) else []
@@ -1501,27 +1386,20 @@ def install_measure(window) -> MeasureController | None:
         log.warning("2D 断面が想定と異なるため、断面での計測は付けません")
 
     controller = MeasureController(window, tool3d, tool2d)
-
     # 名前付きビューをセッションに含める (元コードは self._collect_settings() などを呼ぶ)
-    collect = window._collect_settings
-    apply = window._apply_settings
-
-    def collect_settings():
-        return controller.add_to_settings(collect())
+    collect, apply, close_viewer = (window._collect_settings, window._apply_settings,
+                                    viewer3d.close_viewer)
 
     def apply_settings(d, include_transform=False):
         apply(d, include_transform=include_transform)
         if include_transform:                          # セッションの復元のときだけ
             controller.take_from_settings(d)
 
-    window._collect_settings = collect_settings
-    window._apply_settings = apply_settings
-
-    close_viewer = viewer3d.close_viewer
-
     def close():
         controller.close()           # 描画先を片付ける前にタイマーと監視を外す
         close_viewer()
 
+    window._collect_settings = lambda: controller.add_to_settings(collect())
+    window._apply_settings = apply_settings
     viewer3d.close_viewer = close
     return controller

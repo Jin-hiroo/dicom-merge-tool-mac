@@ -1,0 +1,23 @@
+{
+ "gizmo.hit": 1168.1031999760307,
+ "gizmo.hover move (same handle)": 1313.3359999240686,
+ "gizmo.hover move (empty)": 1608.807000059945,
+ "gizmo.sync (per frame)": 4535.600999952294,
+ "gizmo.frame +render": 14902.823333007595,
+ "gizmo.drag target_values": 306.94339994806796,
+ "gizmo.drag move+apply +render": 8708.162500261096,
+ "view_bar.sync (per frame)": 64.43519997992553,
+ "view_bar.layout": 6.080199993448332,
+ "view_bar.paint image (hover)": 3512.290000314048,
+ "view_bar.popover open +render": 18704.79749995866,
+ "view_bar.popover open (no render)": 5317.372499848716,
+ "measure.click (no render)": 3710.572500131093,
+ "measure.sync (per frame)": 13401.681999966968,
+ "measure.frame +render": 29683.91833322433,
+ "measure.mouse move (band) +render": 26338.113333137397,
+ "measure2d.paint (20 lines)": 5925.10833327348,
+ "timeline.add event (150)": 144914.9199994281,
+ "timeline.refresh (150)": 132034.950000525,
+ "timeline.refresh (300)": 283498.55999986175,
+ "timeline.select marker": 554.0825000207406
+}

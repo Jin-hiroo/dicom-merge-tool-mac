@@ -1,34 +1,22 @@
-"""シリーズ一覧を分かりやすくする (元コードの SeriesPanel はそのまま使う)。
+"""シリーズ一覧の見出し・表示の切替・サムネイル (元コードの SeriesPanel はそのまま使う)。
 
-元コードの一覧は「● ⧉ 名前  [Fixed]」の 1 行の文字だけで、読み込み済みかどうかや
-役割が記号でしか分からなかった。
-
-- 一覧の上に Fusion 360 のブラウザのような見出しを置く: 「シリーズ」と件数、
-  表示の切替 (リスト / サムネイル。選んだ方は次回も使う)、フォルダを足す「+」。
-  枠 (グループボックス) の見出しと、一覧の下の情報欄 (大きさ・メモリ) は隠す
-  - リスト: 結合結果の下に元のシリーズを入れた木 (series_browser.py)。各行に
-    3D の表示を切り替える目、色見本・名前・役割の札、その下にボクセルの大きさとメモリ
-  - サムネイル: 読み込んだシリーズを 3D で斜め前から見た絵のカード
-    (元コードの QListWidget の描き方だけを替える)
-- 未読込の行はダブルクリックで読み込める
-- 一覧が空のときは大きな「追加」ボタン (元コードのもの) を出し、「シリーズなし」と案内する
-- 名前や状態は省略 (…) せず、入りきらなければ行を折り返して全部見せる
-
-選択・役割・削除は元コードの一覧の行番号のまま扱う (木は元コードの一覧と選択を
-同期するだけ) ので、元コードの処理には影響しない。
-
-サムネイルは numpy だけで描く (VTK の描画をスレッドで行うと macOS で落ちうるため)。
-ボリュームを間引いて閾値以上のボクセルを画面に投影し、奥行きから陰影を付ける。
-計算は QThreadPool で行い、UI を止めない。
+リストは結合結果が元を含む木 (series_browser.py)、サムネイルは 3D を斜め前から見た絵のカード。
+選択・役割・削除は元コードの行番号のまま扱う。サムネイルは numpy だけで別スレッドで描く
+(VTK の描画をスレッドで行うと macOS で落ちうる)。
 """
 from __future__ import annotations
 
+import itertools
 import logging
 import math
+import weakref
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, wait as wait_jobs
 
 import numpy as np
 from PyQt5 import QtCore, QtGui, QtWidgets
+
+from mac_style import BASE, make_icon
 
 log = logging.getLogger("head3Dv1")
 
@@ -36,34 +24,35 @@ MODE_LIST, MODE_THUMBS = "list", "thumbs"
 SETTINGS_KEY = "mac/series_view_mode"
 
 THUMB_PX = 160            # 描くサムネイルの最大辺 (ピクセル)
-THUMB_SAMPLES = 150       # 間引いたボリュームの最大辺 (ボクセル)。512x512x600 で 0.4 秒ほど
+THUMB_SAMPLES = 150       # 間引いたボリュームの最大辺 (ボクセル)
 VIEW_YAW_DEG = 30.0       # 正面から患者の右側へ回り込む角度
 VIEW_PITCH_DEG = 12.0     # 少し上から見下ろす角度
 CACHE_SIZE = 24
 THRESHOLD_SETTLE_MS = 500  # HU 閾値のスライダーが止まってから描き直すまで
+SLAB = 16                 # 間引いたボリュームを k 方向にこの枚数ずつ扱う (キャッシュに収まる)
 
-ROW_HEIGHT = 44           # 名前も状態も 1 行に収まるときの高さ (入らなければ伸ばす)
+ROW_HEIGHT = 44
 CARD_MIN_WIDTH = 104
 CARD_HEIGHT = 128         # 名前が 1 行のときのカードの高さ
 CARD_THUMB_HEIGHT = 85
-MAX_LINES = 8             # これを超える長さだけは最後の行を省略する (元コードの名前は 40 字未満)
+MAX_LINES = 8             # これを超える長さだけは最後の行を省略する
 
-# 色 (mac_style と同じ)
+# 色 (mac_style と同じ系統)
 TEXT = QtGui.QColor("#d6dbe5")
 TEXT_MUTED = QtGui.QColor("#8b93a3")
 TEXT_FAINT = QtGui.QColor("#6b7383")
 CARD_BG = QtGui.QColor("#1e222a")
+LIST_BG = QtGui.QColor(BASE)         # 一覧の地 (mac_style の QListWidget)
 THUMB_BG = QtGui.QColor("#0e0f12")
 HOVER_BG = QtGui.QColor("#242832")
 SELECTION = QtGui.QColor("#2f5d8a")
 SELECTION_BORDER = QtGui.QColor("#5b9bd5")
 BORDER = QtGui.QColor("#2a2d35")
+WHITE = QtGui.QColor("#ffffff")
 
-# 札はどれも同じ灰色にし、文字で見分ける。色を付けると、シリーズの表示色
-# (色見本・サムネイルの色。3D で実際に描かれる色) と混ざって何の色か分からなくなる
+# 札はどれも同じ灰色にし、文字で見分ける (色を付けるとシリーズの表示色と紛らわしい)
 BADGE_BG = QtGui.QColor("#3d4350")
 BADGE_FG = QtGui.QColor("#e6eaf0")
-# 札の文字。色はどれも BADGE_BG / BADGE_FG
 BADGES = {"fixed": "Fixed", "moving": "Moving", "merged": "結合", "preview": "表示中"}
 
 
@@ -71,10 +60,7 @@ BADGES = {"fixed": "Fixed", "moving": "Moving", "merged": "結合", "preview": "
 # サムネイル (numpy で陰影付きの投影図を作る)
 # ---------------------------------------------------------------------------
 def _view_rotation(yaw_deg: float, pitch_deg: float) -> np.ndarray:
-    """患者座標 (LPS) を「画面の右・奥・上」に回す行列。
-
-    回さなければ 3D ビューの「前 (A)」と同じ向き (右 = +x、奥 = +y、上 = +z) になる。
-    """
+    """患者座標 (LPS) を「画面の右・奥・上」に回す行列 (回さなければ 3D ビューの「前」)。"""
     yaw, pitch = math.radians(yaw_deg), math.radians(pitch_deg)
     rz = np.array([[math.cos(yaw), -math.sin(yaw), 0.0],
                    [math.sin(yaw), math.cos(yaw), 0.0],
@@ -85,6 +71,24 @@ def _view_rotation(yaw_deg: float, pitch_deg: float) -> np.ndarray:
     return rx @ rz
 
 
+def _project(array, step: int, matrix: np.ndarray, threshold: float):
+    """間引いたボクセルのうち閾値以上のものを (右, 奥, 上) に写した点 (N x 3, float32)。"""
+    sub = array[::step, ::step, ::step]
+    ny, nx = np.int32(sub.shape[1]), np.int32(sub.shape[2])
+    parts = []
+    for k0 in range(0, sub.shape[0], SLAB):
+        # 3 次元の nonzero より、1 次元の番号を割って戻す方が速い
+        flat = np.flatnonzero(np.asarray(sub[k0:k0 + SLAB]) >= threshold).astype(np.int32)
+        if flat.size:
+            rest, i = np.divmod(flat, nx)
+            k, j = np.divmod(rest, ny)
+            ijk = np.empty((flat.size, 3), np.float32)
+            ijk[:, 0], ijk[:, 1], ijk[:, 2] = i, j, k + k0
+            ijk *= step
+            parts.append(ijk @ matrix)
+    return np.concatenate(parts) if parts else None
+
+
 def render_shade(array, spacing, direction, threshold: float,
                  size: int = THUMB_PX, samples: int = THUMB_SAMPLES,
                  yaw: float = VIEW_YAW_DEG, pitch: float = VIEW_PITCH_DEG):
@@ -92,15 +96,12 @@ def render_shade(array, spacing, direction, threshold: float,
 
     array は (nz, ny, nx) の HU。写るものが無ければ None。
     """
-    nz, ny, nx = array.shape
-    step = max(1, math.ceil(max(nz, ny, nx) / samples))
-    sub = np.asarray(array[::step, ::step, ::step])
-    k, j, i = np.nonzero(sub >= threshold)
-    if k.size == 0:
-        return None
-    ijk = np.stack([i, j, k], axis=1).astype(np.float32) * step
+    step = max(1, math.ceil(max(array.shape) / samples))
     to_world = np.asarray(direction, float) @ np.diag([float(s) for s in spacing])
-    pts = ijk @ (_view_rotation(yaw, pitch) @ to_world).T.astype(np.float32)
+    pts = _project(array, step, (_view_rotation(yaw, pitch) @ to_world).T.astype(np.float32),
+                   threshold)
+    if pts is None:
+        return None
     u, depth, v = pts[:, 0].astype(np.float64), pts[:, 1], pts[:, 2].astype(np.float64)
 
     umin, umax = float(u.min()), float(u.max())
@@ -111,9 +112,13 @@ def render_shade(array, spacing, direction, threshold: float,
     # 奥行きの傾き (np.gradient) は 2 ピクセル以上ないと取れないので、最小 3 にする
     width = max(int((umax - umin) / pixel) + 1, 3)
     height = max(int((vmax - vmin) / pixel) + 1, 3)
-    # 丸めの誤差で範囲の外や隣の行に入らないよう、念のため押さえる
-    col = np.clip(((u - umin) / pixel).astype(np.int64), 0, width - 1)
-    row = np.clip(((vmax - v) / pixel).astype(np.int64), 0, height - 1)
+    # u, v はここでしか使わないので、その場で列・行の番号にする (範囲の外には出ない)
+    u -= umin
+    u /= pixel
+    v = np.subtract(vmax, v, out=v)
+    v /= pixel
+    col = np.clip(u.astype(np.int64), 0, width - 1)
+    row = np.clip(v.astype(np.int64), 0, height - 1)
 
     zbuf = np.full(height * width, np.inf, dtype=np.float32)
     np.minimum.at(zbuf, row * width + col, depth)
@@ -123,24 +128,20 @@ def render_shade(array, spacing, direction, threshold: float,
     from scipy import ndimage
     holes = ~np.isfinite(zbuf)
     if holes.any():
-        filled = ndimage.minimum_filter(zbuf, size=3)
-        zbuf = np.where(holes, filled, zbuf)
+        zbuf = np.where(holes, ndimage.minimum_filter(zbuf, size=3), zbuf)
     mask = np.isfinite(zbuf)
     if not mask.any():
         return None
 
     near, far = float(zbuf[mask].min()), float(zbuf[mask].max())
-    # 間引いたボクセルの段々がそのまま陰影の縞にならないよう、写っている所の
-    # 奥行きだけを周りとならす (背景の値は混ぜない)
+    # 間引いたボクセルの段々が縞にならないよう、写っている所の奥行きだけをならす
     weight = ndimage.gaussian_filter(mask.astype(np.float32), 1.0)
     summed = ndimage.gaussian_filter(np.where(mask, zbuf, 0.0).astype(np.float32), 1.0)
-    # float32 の丸めで near / far を少しはみ出すと、奥行きが一定の面 (far == near) で
-    # 下の陰り (cue) が大きく振れて黒い点になるので、元の範囲に押さえる
+    # float32 の丸めで near / far をはみ出すと、奥行きが一定の面で黒い点になる
     smooth = np.clip(summed / np.maximum(weight, 1e-6), near, far)
     z = np.where(mask, smooth, far + 3 * pixel)
     grow, gcol = np.gradient(z)
-    # 面の向き (画面の右・上・手前)。奥行きが右へ増えると面は右を向く
-    nxs, nys = gcol / pixel, -grow / pixel
+    nxs, nys = gcol / pixel, -grow / pixel           # 面の向き (画面の右・上・手前)
     norm = np.sqrt(nxs * nxs + nys * nys + 1.0)
     light = np.array([-0.45, 0.55, 1.0])
     light /= np.linalg.norm(light)
@@ -151,16 +152,14 @@ def render_shade(array, spacing, direction, threshold: float,
 
 
 def tint(shade_mask, color) -> QtGui.QImage:
-    """陰影に表示色を付けた画像 (背景は透明)。"""
+    """陰影に表示色を付けた画像 (背景は透明。縁は半透明にしてギザギザを和らげる)。"""
     from scipy import ndimage
     shade, mask = shade_mask
-    # 輪郭のギザギザを和らげる: 縁を半透明にし、そのすぐ外は隣の色で塗る
     alpha = np.clip(ndimage.gaussian_filter(mask.astype(np.float32), 0.7) * 2.0 - 0.5, 0.0, 1.0)
     shade = np.where(mask, shade, ndimage.grey_dilation(np.where(mask, shade, 0.0), size=3))
     rgb = np.asarray(color, np.float32).reshape(1, 1, 3)
     lit = shade[..., None]
-    # 明るい所はわずかに白へ寄せて光沢を出す
-    pixels = rgb * lit + (1.0 - rgb) * np.clip(lit - 0.85, 0.0, 1.0) * 1.2
+    pixels = rgb * lit + (1.0 - rgb) * np.clip(lit - 0.85, 0.0, 1.0) * 1.2   # 明るい所は白へ
     out = np.zeros(shade.shape + (4,), np.uint8)
     out[..., :3] = np.clip(pixels * 255.0, 0, 255).astype(np.uint8)
     out[..., 3] = np.round(alpha * 255.0).astype(np.uint8)
@@ -169,23 +168,50 @@ def tint(shade_mask, color) -> QtGui.QImage:
     return QtGui.QImage(out.data, w, h, 4 * w, QtGui.QImage.Format_RGBA8888).copy()
 
 
-class _JobSignals(QtCore.QObject):
-    done = QtCore.pyqtSignal(object, object)        # key, (shade, mask) | None
+class _Relay(QtCore.QObject):
+    done = QtCore.pyqtSignal(object, object, object)    # 頼みごとの番号, key, (shade, mask) | None
+    stopped = QtCore.pyqtSignal()
 
 
-class _ThumbJob(QtCore.QRunnable):
-    def __init__(self, key, volume, threshold, signals):
-        super().__init__()
-        self.key, self.volume, self.threshold, self.signals = key, volume, threshold, signals
+# Qt のスレッドプールは持ち主と一緒に消すとき、GIL を握ったまま仕事を待って固まる。
+# Python のスレッド 1 本 (重い処理の邪魔をしない) で作り、消えない中継から返す
+_POOL = _QUIT_HOOK = None
+_RELAY = _Relay()
+_TOKENS = itertools.count()
 
-    def run(self):
-        try:
-            v = self.volume
-            result = render_shade(v.array, v.spacing, v.direction, self.threshold)
-        except Exception:                               # noqa: BLE001
-            log.exception("サムネイルを作れませんでした")
-            result = None
-        self.signals.done.emit(self.key, result)
+
+def _executor() -> ThreadPoolExecutor:
+    global _POOL, _QUIT_HOOK
+    if _POOL is None:
+        _POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="thumbnail")
+    app = QtCore.QCoreApplication.instance()
+    if app is not None and _QUIT_HOOK is not app:
+        app.aboutToQuit.connect(_shutdown)          # 終わるときは残りを作らない
+        _QUIT_HOOK = app
+    return _POOL
+
+
+def _shutdown():
+    """待っている仕事を取り消して止める (いま作っている 1 枚だけは終わるまで動く)。"""
+    global _POOL
+    pool, _POOL = _POOL, None
+    if pool is not None:
+        pool.shutdown(wait=False, cancel_futures=True)
+        _RELAY.stopped.emit()
+
+
+def _cancel(jobs):
+    for job in list(jobs):
+        job.cancel()
+
+
+def _make_shade(token, key, volume, threshold):
+    try:
+        result = render_shade(volume.array, volume.spacing, volume.direction, threshold)
+    except Exception:                               # noqa: BLE001
+        log.exception("サムネイルを作れませんでした")
+        result = None
+    _RELAY.done.emit(token, key, result)
 
 
 class ThumbnailCache(QtCore.QObject):
@@ -194,85 +220,89 @@ class ThumbnailCache(QtCore.QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._pool = QtCore.QThreadPool(self)
-        self._pool.setMaxThreadCount(1)                 # 重い処理の邪魔をしない
-        self._signals = _JobSignals(self)
-        self._signals.done.connect(self._on_done)
+        self._jobs: set = set()                         # 作りかけ (wait 用)
+        _RELAY.done.connect(self._on_relay)             # 消えると Qt が切る
+        _RELAY.stopped.connect(self._drop_cancelled)
+        # 消えたら待っている分は作らない (destroyed はごみ集めの最中に呼ばれると落ちる)
+        weakref.finalize(self, _cancel, self._jobs)
         self._shades: OrderedDict = OrderedDict()       # key -> (volume, result)
         self._images: OrderedDict = OrderedDict()       # (key, color) -> QImage
-        self._pending: dict = {}                        # key -> volume (計算中)
-
-    @staticmethod
-    def _key(volume, threshold):
-        return (id(volume), int(threshold))
+        self._pending: dict = {}                        # key -> (volume, job, 番号) (計算中)
 
     def image(self, volume, threshold, color) -> QtGui.QImage | None:
         """出来ていれば画像を返す。まだなら作り始めて None を返す。"""
-        key = self._key(volume, threshold)
+        key = (id(volume), int(threshold))
         hit = self._shades.get(key)
         if hit is None or hit[0] is not volume:          # id の使い回しに備える
             if key not in self._pending:
-                self._pending[key] = volume
-                self._pool.start(_ThumbJob(key, volume, threshold, self._signals))
+                token = next(_TOKENS)                   # 結果をこの頼みごとだけに結び付ける
+                job = _executor().submit(_make_shade, token, key, volume, threshold)
+                self._pending[key] = (volume, job, token)
+                self._jobs.add(job)
+                job.add_done_callback(self._jobs.discard)
             return None
         self._shades.move_to_end(key)
-        result = hit[1]
-        if result is None:
+        if hit[1] is None:
             return QtGui.QImage()                       # 閾値以上の部分が無い
         ikey = (key, tuple(round(float(c), 3) for c in color))
         img = self._images.get(ikey)
         if img is None:
-            img = tint(result, color)
-            self._images[ikey] = img
+            img = self._images[ikey] = tint(hit[1], color)
             while len(self._images) > CACHE_SIZE * 3:
                 self._images.popitem(last=False)
         return img
 
-    def _drop_images(self, key):
-        for ikey in [k for k in self._images if k[0] == key]:
-            self._images.pop(ikey, None)
+    def _drop(self, keep):
+        for ikey in [k for k in self._images if not keep(k[0])]:
+            del self._images[ikey]
 
     def forget_except(self, volumes):
         """一覧から消えたボリュームの分を捨てる (memmap を掴み続けないように)。
 
-        計算中のものも忘れる。終わって戻ってきても _on_done が捨てる。
+        計算中のものも忘れる。終わって戻ってきても _on_relay が捨てる。
         """
         keep = {id(v) for v in volumes if v is not None}
-        for key in [k for k, (vol, _) in self._shades.items() if id(vol) not in keep]:
-            self._shades.pop(key, None)
-        for key in [k for k, vol in self._pending.items() if id(vol) not in keep]:
-            self._pending.pop(key, None)
-        for ikey in [k for k in self._images if k[0][0] not in keep]:
-            self._images.pop(ikey, None)
+        for store in (self._shades, self._pending):
+            for key in [k for k, v in store.items() if id(v[0]) not in keep]:
+                del store[key]
+        self._drop(lambda key: key[0] in keep)
+
+    def _drop_cancelled(self):
+        # 取り消した分は完了の通知が来ない。次にまた頼めるようにする
+        for key in [k for k, v in self._pending.items() if v[1].cancelled()]:
+            del self._pending[key]
+
+    def _on_relay(self, token, key, result):
+        # 別の cache の分、計算中に一覧から消えた分、消えたボリュームの id を
+        # 使い回した新しいボリュームを頼み直した後に届いた前の分は捨てる
+        pending = self._pending.get(key)
+        if pending is not None and pending[2] == token:
+            self._on_done(key, result)
 
     def _on_done(self, key, result):
-        volume = self._pending.pop(key, None)
-        if volume is None:                  # 計算中に一覧から消えた
-            return
-        # 同じ key (id の使い回し) で前のボリュームの色付き画像が残っていれば捨てる
-        self._drop_images(key)
+        volume = self._pending.pop(key)[0]
+        self._drop(lambda k: k != key)      # id の使い回しで残った前の色付き画像
         self._shades[key] = (volume, result)
         self._shades.move_to_end(key)
         while len(self._shades) > CACHE_SIZE:
             old, _ = self._shades.popitem(last=False)
-            self._drop_images(old)
+            self._drop(lambda k, old=old: k != old)
         self.updated.emit()
 
     def wait(self, msecs: int = 30_000) -> bool:
-        return self._pool.waitForDone(msecs)
+        return not wait_jobs(list(self._jobs), msecs / 1000).not_done
 
 
 # ---------------------------------------------------------------------------
-# 描き方
+# 描き方 (series_browser.py でも使う)
 # ---------------------------------------------------------------------------
 def compact_bytes(nbytes) -> str:
     """メモリ量を短く (「750.0 KB」ではなく「750 KB」)。"""
     try:
         from app.core.memory import human
-        text = human(int(nbytes))
+        return human(int(nbytes)).replace(".0 ", " ")
     except Exception:                                          # noqa: BLE001
         return ""
-    return text.replace(".0 ", " ")
 
 
 def compact_spacing(spacing) -> str:
@@ -284,20 +314,14 @@ def compact_spacing(spacing) -> str:
 
 
 def entry_status(entry) -> str:
-    """2 行目の説明: ボクセルの大きさとメモリ。一覧の下の情報欄の代わり。
-
-    ボクセル数など詳しい値はツールチップ (元コードの detail()) に出す。
-    """
+    """2 行目の説明: ボクセルの大きさとメモリ (詳しい値はツールチップ)。"""
     vol = getattr(entry, "volume", None)
     if vol is not None:
         size = compact_bytes(getattr(vol, "nbytes", 0))
         return compact_spacing(vol.spacing) + (f" · {size}" if size else "")
-    info = getattr(entry, "info", None)
-    nbytes = getattr(info, "nbytes", None) if info is not None else None
-    if nbytes:
-        size = compact_bytes(nbytes)
-        return f"未読込 · 約 {size}" if size else "未読込"
-    return "未読込"
+    nbytes = getattr(getattr(entry, "info", None), "nbytes", None)
+    size = compact_bytes(nbytes) if nbytes else ""
+    return f"未読込 · 約 {size}" if size else "未読込"
 
 
 def _small_font(base: QtGui.QFont) -> QtGui.QFont:
@@ -310,19 +334,47 @@ def _small_font(base: QtGui.QFont) -> QtGui.QFont:
     return small
 
 
+def bold_font(base: QtGui.QFont, bold: bool) -> QtGui.QFont:
+    font = QtGui.QFont(base)
+    if bold:
+        font.setWeight(QtGui.QFont.DemiBold)
+    return font
+
+
 def _rounded(painter, rect, radius, fill=None, pen=None):
     painter.setPen(pen if pen is not None else QtCore.Qt.NoPen)
     painter.setBrush(fill if fill is not None else QtCore.Qt.NoBrush)
     painter.drawRoundedRect(QtCore.QRectF(rect), radius, radius)
 
 
-def wrap_text(text: str, font: QtGui.QFont, width: int, max_lines: int = MAX_LINES) -> list:
-    """text を width に収まるように折り返した行のリスト。
+def font_key(font: QtGui.QFont) -> tuple:
+    """字の並びを変えるものを全部含む鍵 (QFont.key() には字間や幅などが入らない)。"""
+    return (font.key(), tuple(font.families()), font.family(),
+            font.letterSpacingType(), font.letterSpacing(), font.wordSpacing(),
+            font.stretch(), font.capitalization(), font.kerning(), font.hintingPreference(),
+            font.styleStrategy())
 
-    日本語は単語の区切りが無いので、どこでも折り返せるようにする。
-    max_lines 行を超えるときだけ、最後の行を省略記号で終える。
+
+_WRAPPED: dict = {}
+
+
+def wrap_text(text: str, font: QtGui.QFont, width: int, max_lines: int = MAX_LINES) -> list:
+    """text を width に収まるように折り返した行のリスト (日本語はどこでも折り返す)。
+
+    max_lines 行を超えるときだけ、最後の行を省略記号で終える。同じ折り返しは覚えておく
+    (一覧を描くたびに全部の行で測ると重い)。
     """
     width = max(int(width), 1)
+    key = (text, font_key(font), width, max_lines)
+    lines = _WRAPPED.get(key)
+    if lines is None:
+        if len(_WRAPPED) > 4096:
+            _WRAPPED.clear()
+        lines = _WRAPPED[key] = _wrap(text, font, width, max_lines)
+    return list(lines)
+
+
+def _wrap(text, font, width, max_lines) -> tuple:
     layout = QtGui.QTextLayout(text, font)
     option = QtGui.QTextOption()
     option.setWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
@@ -336,8 +388,7 @@ def wrap_text(text: str, font: QtGui.QFont, width: int, max_lines: int = MAX_LIN
         line.setLineWidth(width)
         spans.append((line.textStart(), line.textLength()))
     layout.endLayout()
-    # QTextLayout の位置は UTF-16 の単位なので、その単位で切り出す
-    utf16 = text.encode("utf-16-le")
+    utf16 = text.encode("utf-16-le")        # QTextLayout の位置は UTF-16 の単位
 
     def piece(start, length=None):
         end = len(utf16) if length is None else 2 * (start + length)
@@ -345,10 +396,9 @@ def wrap_text(text: str, font: QtGui.QFont, width: int, max_lines: int = MAX_LIN
 
     lines = [piece(a, n).rstrip() for a, n in spans] or [""]
     if len(lines) > max_lines:
-        rest = piece(spans[max_lines - 1][0])
         lines = lines[:max_lines - 1] + [QtGui.QFontMetrics(font).elidedText(
-            rest, QtCore.Qt.ElideRight, width)]
-    return lines
+            piece(spans[max_lines - 1][0]), QtCore.Qt.ElideRight, width)]
+    return tuple(lines)
 
 
 def _draw_lines(painter, lines, font, x, y, width):
@@ -368,8 +418,7 @@ def _badge_width(text, font) -> int:
 
 def _badge(painter, text, x, y, font) -> QtCore.QRect:
     """左上を (x, y) にした札を描き、その矩形を返す。"""
-    fm = QtGui.QFontMetrics(font)
-    rect = QtCore.QRect(x, y, _badge_width(text, font), fm.height() + 2)
+    rect = QtCore.QRect(x, y, _badge_width(text, font), QtGui.QFontMetrics(font).height() + 2)
     _rounded(painter, rect, rect.height() / 2, fill=BADGE_BG)
     painter.setFont(font)
     painter.setPen(BADGE_FG)
@@ -377,76 +426,85 @@ def _badge(painter, text, x, y, font) -> QtCore.QRect:
     return rect
 
 
+def _centered_text(p, rect, font, color, text):
+    p.setFont(font)
+    p.setPen(color)
+    p.drawText(rect, QtCore.Qt.AlignCenter, text)
+
+
 class SeriesDelegate(QtWidgets.QStyledItemDelegate):
+    """サムネイルのカード (リスト表示では元コードの一覧は隠れ、木が描く)。"""
+
     def __init__(self, view: "SeriesView"):
         super().__init__(view.list)
         self.view = view
+        self._pixmaps: dict = {}    # 見た目 -> カードの絵
 
     def sizeHint(self, option, index):                     # noqa: N802
         if self.view.mode == MODE_THUMBS:
-            # 全部のカードの名前を測るので、毎回ではなく _update_grid で測った格子を使う
+            # 全部のカードの名前を測るので、_update_grid で測った格子を使う
             grid = self.view.list.gridSize()
             return grid if grid.isValid() else self.view.card_size()
-        # リスト表示では元コードの一覧は隠れていて、木 (series_browser) が描く
         return QtCore.QSize(self.view.list.viewport().width() or 200, ROW_HEIGHT)
 
     def paint(self, painter, option, index):
-        entry = self.view.entry(index.row())
-        if entry is None or self.view.mode != MODE_THUMBS:
+        view = self.view
+        entry = view.panel.entry(index.row())
+        if entry is None or view.mode != MODE_THUMBS:
             return super().paint(painter, option, index)
-        painter.save()
-        painter.setRenderHint(QtGui.QPainter.Antialiasing)
-        selected = bool(option.state & QtWidgets.QStyle.State_Selected)
-        hover = bool(option.state & QtWidgets.QStyle.State_MouseOver)
-        self._paint_card(painter, option.rect, entry, selected, hover)
-        painter.restore()
-
-    # -- サムネイル ------------------------------------------------------------
-    @staticmethod
-    def card_name_font(entry, base: QtGui.QFont) -> QtGui.QFont:
-        font = QtGui.QFont(base)
-        if entry.volume is not None:
-            font.setWeight(QtGui.QFont.DemiBold)
-        return font
+        # カードの絵を覚えておき、見た目が同じならそのまま貼る
+        rect = option.rect
+        img = view.thumbnail(entry) if entry.volume is not None else None
+        dpr = painter.device().devicePixelRatioF()
+        flags = (bool(option.state & QtWidgets.QStyle.State_Selected),
+                 bool(option.state & QtWidgets.QStyle.State_MouseOver))
+        key = (str(entry.title), entry.volume is not None, img is None or img.cacheKey(),
+               entry.role if entry.role in BADGES else "", bool(entry.merged),
+               view.is_previewed(entry), tuple(view.color(entry)), flags,
+               font_key(view.list.font()), rect.width(), rect.height(), dpr)
+        pixmap = self._pixmaps.get(key)
+        if pixmap is None:
+            if len(self._pixmaps) > 120:
+                self._pixmaps.clear()
+            pixmap = QtGui.QPixmap(QtCore.QSize(round(rect.width() * dpr),
+                                                round(rect.height() * dpr)))
+            pixmap.setDevicePixelRatio(dpr)
+            pixmap.fill(LIST_BG)
+            p = QtGui.QPainter(pixmap)
+            p.setRenderHint(QtGui.QPainter.Antialiasing)
+            self._paint_card(p, QtCore.QRect(0, 0, rect.width(), rect.height()), entry, img,
+                             *flags)
+            p.end()
+            self._pixmaps[key] = pixmap
+        painter.drawPixmap(rect.topLeft(), pixmap)
 
     @staticmethod
     def card_name_width(card_width: int) -> int:
         # カードの余白 3 + 色見本の左 7 + 色見本 10 + 間 6、右は余白 3 + 6
-        return card_width - 3 - 7 - 10 - 6 - 3 - 6
+        return card_width - 35
 
-    def _paint_card(self, p, rect, entry, selected, hover):
+    def _paint_card(self, p, rect, entry, img, selected, hover):
         r = rect.adjusted(3, 3, -3, -3)
-        border = QtGui.QPen(SELECTION_BORDER if selected else BORDER, 2 if selected else 1)
         _rounded(p, r, 7, fill=SELECTION if selected else (HOVER_BG if hover else CARD_BG),
-                 pen=border)
+                 pen=QtGui.QPen(SELECTION_BORDER if selected else BORDER, 2 if selected else 1))
         thumb = QtCore.QRect(r.left() + 5, r.top() + 5, r.width() - 10, CARD_THUMB_HEIGHT)
         _rounded(p, thumb, 5, fill=THUMB_BG)
-
-        color = self.view.color(entry)
         base = QtGui.QFont(self.view.list.font())
         small = _small_font(base)
-
-        if entry.volume is None:
-            p.setFont(small)
-            p.setPen(TEXT_MUTED)
-            p.drawText(thumb, QtCore.Qt.AlignCenter, "未読込")
+        loaded = entry.volume is not None
+        if not loaded:
+            _centered_text(p, thumb, small, TEXT_MUTED, "未読込")
+        elif img is None:
+            _centered_text(p, thumb, small, TEXT_FAINT, "描画中")
+        elif img.isNull():
+            _centered_text(p, thumb, small, TEXT_FAINT, "なし")
         else:
-            img = self.view.thumbnail(entry)
-            if img is None:
-                p.setFont(small)
-                p.setPen(TEXT_FAINT)
-                p.drawText(thumb, QtCore.Qt.AlignCenter, "描画中")
-            elif img.isNull():
-                p.setFont(small)
-                p.setPen(TEXT_FAINT)
-                p.drawText(thumb, QtCore.Qt.AlignCenter, "なし")
-            else:
-                area = thumb.adjusted(4, 4, -4, -4)
-                scaled = img.size().scaled(area.size(), QtCore.Qt.KeepAspectRatio)
-                target = QtCore.QRect(QtCore.QPoint(0, 0), scaled)
-                target.moveCenter(area.center())
-                p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
-                p.drawImage(target, img)
+            area = thumb.adjusted(4, 4, -4, -4)
+            target = QtCore.QRect(QtCore.QPoint(0, 0),
+                                  img.size().scaled(area.size(), QtCore.Qt.KeepAspectRatio))
+            target.moveCenter(area.center())
+            p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+            p.drawImage(target, img)
 
         if entry.role in BADGES:
             _badge(p, BADGES[entry.role], thumb.left() + 4, thumb.top() + 4, small)
@@ -458,17 +516,16 @@ class SeriesDelegate(QtWidgets.QStyledItemDelegate):
                    thumb.bottom() - 4 - QtGui.QFontMetrics(small).height() - 2, small)
 
         # 名前 (色見本付き)。入りきらなければ折り返す
-        name_font = self.card_name_font(entry, base)
+        name_font = bold_font(base, loaded)
         step = QtGui.QFontMetrics(name_font).lineSpacing()
         top = thumb.bottom() + 4 + max(0, (20 - step) // 2)
         sw = QtCore.QRect(r.left() + 7, top + (step - 10) // 2, 10, 10)
-        qcolor = QtGui.QColor.fromRgbF(*color)
-        if entry.volume is not None:
+        qcolor = QtGui.QColor.fromRgbF(*self.view.color(entry))
+        if loaded:
             _rounded(p, sw, 2, fill=qcolor)
         else:
             _rounded(p, sw.adjusted(1, 1, -1, -1), 2, pen=QtGui.QPen(qcolor, 1.5))
-        p.setPen(QtGui.QColor("#ffffff") if selected else (TEXT if entry.volume is not None
-                                                            else TEXT_MUTED))
+        p.setPen(WHITE if selected else (TEXT if loaded else TEXT_MUTED))
         width = self.card_name_width(rect.width())
         _draw_lines(p, wrap_text(entry.title, name_font, width), name_font,
                     sw.right() + 7, top, width)
@@ -489,44 +546,38 @@ QToolButton#browserAdd:pressed { background:#1d2028; }
 
 
 def header_icon(shape: str) -> QtGui.QIcon:
-    """見出しのボタンの絵 (list: 横線 / grid: 4 つの四角 / plus: +)。
-
-    押していないときは薄い灰、押したとき (切替がオン) は白。
-    """
-    icon = QtGui.QIcon()
-    states = [("#9aa3b2", QtGui.QIcon.Off), ("#ffffff", QtGui.QIcon.On)]
-    if shape == "plus":
-        states = [("#c3cad6", QtGui.QIcon.Off)]
-    for color, state in states:
-        for scale in (1, 2):
-            size = 14 * scale
-            pix = QtGui.QPixmap(size, size)
-            pix.fill(QtCore.Qt.transparent)
-            p = QtGui.QPainter(pix)
-            p.setRenderHint(QtGui.QPainter.Antialiasing)
-            p.scale(scale, scale)
-            pen = QtGui.QPen(QtGui.QColor(color), 1.5, QtCore.Qt.SolidLine,
-                             QtCore.Qt.RoundCap)
+    """見出しのボタンの絵 (list: 横線 / grid: 4 つの四角 / plus: +)。オンのときは白。"""
+    def paint(p, color):
+        pen = QtGui.QPen(color, 1.5, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap)
+        p.setPen(pen)
+        if shape == "list":
+            for y in (3.5, 7, 10.5):
+                p.drawPoint(QtCore.QPointF(2.5, y))
+                p.drawLine(QtCore.QPointF(5, y), QtCore.QPointF(12, y))
+        elif shape == "grid":
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(color)
+            for x in (2, 8):
+                for y in (2, 8):
+                    p.drawRoundedRect(QtCore.QRectF(x, y, 4.5, 4.5), 1, 1)
+        else:
+            pen.setWidthF(1.7)
             p.setPen(pen)
-            if shape == "list":
-                for y in (3.5, 7, 10.5):
-                    p.drawPoint(QtCore.QPointF(2.5, y))
-                    p.drawLine(QtCore.QPointF(5, y), QtCore.QPointF(12, y))
-            elif shape == "grid":
-                p.setPen(QtCore.Qt.NoPen)
-                p.setBrush(QtGui.QColor(color))
-                for x in (2, 8):
-                    for y in (2, 8):
-                        p.drawRoundedRect(QtCore.QRectF(x, y, 4.5, 4.5), 1, 1)
-            else:
-                pen.setWidthF(1.7)
-                p.setPen(pen)
-                p.drawLine(QtCore.QPointF(7, 2.5), QtCore.QPointF(7, 11.5))
-                p.drawLine(QtCore.QPointF(2.5, 7), QtCore.QPointF(11.5, 7))
-            p.end()
-            pix.setDevicePixelRatio(scale)
-            icon.addPixmap(pix, QtGui.QIcon.Normal, state)
-    return icon
+            p.drawLine(QtCore.QPointF(7, 2.5), QtCore.QPointF(7, 11.5))
+            p.drawLine(QtCore.QPointF(2.5, 7), QtCore.QPointF(11.5, 7))
+    normal = QtGui.QIcon.Normal
+    states = ([("#c3cad6", normal, QtGui.QIcon.Off)] if shape == "plus" else
+              [("#9aa3b2", normal, QtGui.QIcon.Off), ("#ffffff", normal, QtGui.QIcon.On)])
+    return make_icon(14, paint, states)
+
+
+def _tool_button(icon, tip, name=None) -> QtWidgets.QToolButton:
+    b = QtWidgets.QToolButton()
+    b.setIcon(icon)
+    b.setIconSize(QtCore.QSize(14, 14))
+    b.setToolTip(tip)
+    b.setAccessibleName(name or tip.split(":")[0])
+    return b
 
 
 class SeriesView(QtCore.QObject):
@@ -534,6 +585,7 @@ class SeriesView(QtCore.QObject):
 
     def __init__(self, panel, settings=None, color_fn=None):
         super().__init__(panel)
+        from series_browser import BrowserTree
         self.panel = panel
         self.list: QtWidgets.QListWidget = panel.list
         self._threshold = 250
@@ -552,20 +604,18 @@ class SeriesView(QtCore.QObject):
         self.list.setItemDelegate(self.delegate)
         self.list.setMouseTracking(True)
         self.list.viewport().setAttribute(QtCore.Qt.WA_Hover, True)
-        # 名前が長い行だけ折り返して高くするので、行の高さはそろえない。
-        # wordWrap を入れると、一覧の幅が変わったときに Qt が行の高さを測り直す
+        # 名前が長い行だけ高くする。wordWrap を入れると幅が変わったときに高さを測り直す
         self.list.setUniformItemSizes(False)
         self.list.setWordWrap(True)
         self.list.setSpacing(0)
-        self.list.itemDoubleClicked.connect(self._on_double_click)
+        self.list.setAlternatingRowColors(False)
+        self.list.itemDoubleClicked.connect(lambda item: self._load_row(self.list.row(item)))
         self.list.viewport().installEventFilter(self)
         app = QtWidgets.QApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self._remove_filter)
 
-        # リスト表示は木 (series_browser.BrowserTree) で見せ、元コードの一覧は隠す。
-        # サムネイル表示は今までどおり元コードの一覧をカードで描く
-        from series_browser import BrowserTree
+        # リスト表示は木で見せ、元コードの一覧は隠す。サムネイル表示は元コードの一覧を使う
         self.tree = BrowserTree(panel, settings=settings, color_fn=self.color,
                                 is_previewed=self.is_previewed)
         self.tree.itemDoubleClicked.connect(self._on_tree_double_click)
@@ -576,26 +626,21 @@ class SeriesView(QtCore.QObject):
         self.empty_hint = QtWidgets.QLabel("シリーズなし", self.tree.viewport())
         self.empty_hint.setAlignment(QtCore.Qt.AlignCenter)
         self.empty_hint.setWordWrap(True)
-        self.empty_hint.setStyleSheet(
-            "color:#6b7383; background:transparent; font-size:11px;")
+        self.empty_hint.setStyleSheet("color:#6b7383; background:transparent; font-size:11px;")
         self.empty_hint.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.tree.viewport().installEventFilter(self)       # empty_hint を作った後で
 
-        # 見出し (「シリーズ」・件数・表示の切替・追加) を一覧の上に置き、枠の見出しは消す
+        # 見出しを一覧の上に置き、枠の見出しと一覧の下の情報欄は隠す
         self.toggle = self._build_header()
         layout.insertWidget(0, self.toggle)
         if hasattr(panel, "setTitle"):
             panel.setTitle("")
             panel.setProperty("browserHeader", True)
-            # 見出しの分の上の余白を詰める (この枠だけ)
             panel.setStyleSheet("QGroupBox[browserHeader=\"true\"] { margin-top:0px; }")
-        # 一覧の下の情報欄は、木の 2 行目とツールチップで足りるので隠す
-        detail = getattr(panel, "detail", None)
-        if isinstance(detail, QtWidgets.QWidget):
-            detail.hide()
+        if isinstance(getattr(panel, "detail", None), QtWidgets.QWidget):
+            panel.detail.hide()
 
-        # 元コードの refresh() のあとで、木を作り直し、消えた行のサムネイルを捨て、
-        # 空の案内を更新する
+        # 元コードの refresh() のあとで、木・サムネイル・空の案内を更新する
         original_refresh = panel.refresh
 
         def refresh():
@@ -603,7 +648,6 @@ class SeriesView(QtCore.QObject):
             self._after_refresh()
 
         panel.refresh = refresh
-
         saved = settings.value(SETTINGS_KEY, MODE_LIST) if settings is not None else MODE_LIST
         self.set_mode(saved if saved in (MODE_LIST, MODE_THUMBS) else MODE_LIST)
         self._after_refresh()
@@ -626,29 +670,20 @@ class SeriesView(QtCore.QObject):
         row.addStretch(1)
         self.mode_buttons = {}
         group = QtWidgets.QButtonGroup(box)
-        group.setExclusive(True)
         for mode, shape, tip, side in (
                 (MODE_LIST, "list", "リスト: 結合結果の下に元のシリーズを並べる", "left"),
                 (MODE_THUMBS, "grid", "サムネイル: 読み込んだシリーズを 3D の絵で並べる",
                  "right")):
-            b = QtWidgets.QToolButton()
-            b.setIcon(header_icon(shape))
-            b.setIconSize(QtCore.QSize(14, 14))
-            b.setToolTip(tip)
-            b.setAccessibleName(tip.split(":")[0])
+            b = self.mode_buttons[mode] = _tool_button(header_icon(shape), tip)
             b.setCheckable(True)
             b.setProperty("segment", side)
             b.clicked.connect(lambda _=False, m=mode: self.set_mode(m))
             group.addButton(b)
             row.addWidget(b)
-            self.mode_buttons[mode] = b
         row.addSpacing(6)
-        self.add_button = QtWidgets.QToolButton()
+        self.add_button = _tool_button(header_icon("plus"), "DICOM フォルダを追加…",
+                                       "DICOM フォルダを追加")
         self.add_button.setObjectName("browserAdd")
-        self.add_button.setIcon(header_icon("plus"))
-        self.add_button.setIconSize(QtCore.QSize(14, 14))
-        self.add_button.setToolTip("DICOM フォルダを追加…")
-        self.add_button.setAccessibleName("DICOM フォルダを追加")
         self.add_button.clicked.connect(self._request_add)
         row.addWidget(self.add_button)
         return box
@@ -665,20 +700,15 @@ class SeriesView(QtCore.QObject):
         self.mode = mode
         self.mode_buttons[mode].setChecked(True)
         lst = self.list
-        if mode == MODE_THUMBS:
-            lst.setViewMode(QtWidgets.QListView.IconMode)
-            lst.setMovement(QtWidgets.QListView.Static)      # 並べ替えはさせない
+        thumbs = mode == MODE_THUMBS
+        lst.setViewMode(QtWidgets.QListView.IconMode if thumbs else QtWidgets.QListView.ListMode)
+        lst.setMovement(QtWidgets.QListView.Static)      # 並べ替えはさせない
+        lst.setWrapping(thumbs)
+        if thumbs:
             lst.setResizeMode(QtWidgets.QListView.Adjust)
-            lst.setWrapping(True)
-            lst.setAlternatingRowColors(False)
             lst.setTextElideMode(QtCore.Qt.ElideMiddle)
         else:
-            lst.setViewMode(QtWidgets.QListView.ListMode)
-            lst.setMovement(QtWidgets.QListView.Static)
-            lst.setWrapping(False)
             lst.setGridSize(QtCore.QSize())
-            lst.setAlternatingRowColors(False)
-        thumbs = mode == MODE_THUMBS
         lst.setVisible(thumbs)
         self.tree.setVisible(not thumbs)
         host = (lst if thumbs else self.tree).viewport()
@@ -692,19 +722,17 @@ class SeriesView(QtCore.QObject):
         self._show_empty_hint()
 
     def card_size(self) -> QtCore.QSize:
-        # 縦のスクロールバーが出ても列の数が変わらないよう、その幅をいつも空けておく。
-        # ちょうどの幅だと QListView は次の行へ折り返すので、さらに少し余らせる
+        # 縦のスクロールバーが出ても列の数が変わらないよう、その幅と少しの余りを空けておく
         bar = self.list.verticalScrollBar().sizeHint().width()
         full = self.list.maximumViewportSize().width() or 2 * CARD_MIN_WIDTH
         width = max(full - bar - 4, CARD_MIN_WIDTH)
-        cols = max(1, width // CARD_MIN_WIDTH)
-        card_width = width // cols
+        card_width = width // max(1, width // CARD_MIN_WIDTH)
         # 格子のカードは同じ高さなので、いちばん長い名前が折り返して入る高さにそろえる
         base = QtGui.QFont(self.list.font())
         name_width = SeriesDelegate.card_name_width(card_width)
         extra = 0
         for entry in self.panel.entries:
-            font = SeriesDelegate.card_name_font(entry, base)
+            font = bold_font(base, entry.volume is not None)
             lines = len(wrap_text(entry.title, font, name_width))
             extra = max(extra, (lines - 1) * QtGui.QFontMetrics(font).lineSpacing())
         return QtCore.QSize(card_width, CARD_HEIGHT + extra)
@@ -716,15 +744,12 @@ class SeriesView(QtCore.QObject):
                 self.list.setGridSize(size)
 
     def eventFilter(self, obj, event):                         # noqa: N802
-        # 終了時やガベージコレクションの後片付けの最中にも呼ばれる。そのとき Python 側の
-        # 属性が先に消えていたり (getattr で None)、一覧やラベルが先に消えていたり
-        # (RuntimeError) する。PyQt はここで例外が漏れるとプロセスを止めるので、
-        # 後片付けによるものは黙って飛ばし、それ以外はログに残して続ける
+        # 終了時や後片付けの最中にも呼ばれ、属性や部品が先に消えていることがある。
+        # PyQt はここで例外が漏れるとプロセスを止めるので、ログに残して続ける
         try:
             if event.type() not in (QtCore.QEvent.Resize, QtCore.QEvent.FontChange):
                 return False
-            view_list = getattr(self, "list", None)
-            tree = getattr(self, "tree", None)
+            view_list, tree = getattr(self, "list", None), getattr(self, "tree", None)
             if view_list is not None and obj is view_list.viewport():
                 self._update_grid()
                 self._place_empty_hint()
@@ -756,9 +781,6 @@ class SeriesView(QtCore.QObject):
         self._place_empty_hint()
 
     # -- 元コードの一覧から読むもの --------------------------------------------
-    def entry(self, row: int):
-        return self.panel.entry(row)
-
     def color(self, entry):
         if self._color_fn is not None:
             return self._color_fn(entry)
@@ -772,10 +794,7 @@ class SeriesView(QtCore.QObject):
         return self.cache.image(entry.volume, self._threshold, self.color(entry))
 
     def watch_threshold(self, threshold_fn, changed_signal=None):
-        """サムネイルの閾値を HU 閾値に合わせる。
-
-        スライダーを動かしている間は描き直さず、止まってから描き直す。
-        """
+        """サムネイルの閾値を HU 閾値に合わせる (スライダーが止まってから描き直す)。"""
         self._threshold_fn = threshold_fn
         self._take_threshold()
         if changed_signal is not None:
@@ -796,8 +815,7 @@ class SeriesView(QtCore.QObject):
         self._show_empty_hint()
         self._update_grid()       # 名前が変わるとカードの高さも変わる
         self.count_label.setText(str(len(entries)) if entries else "")
-        # 一覧が空のときだけ大きな「追加」ボタンを出す (最初の一歩)。
-        # 1 件でもあれば見出しの「+」で足りる
+        # 一覧が空のときだけ大きな「追加」ボタンを出す (1 件でもあれば見出しの「+」)
         button = getattr(self.panel, "add_btn", None)
         if isinstance(button, QtWidgets.QWidget):
             button.setVisible(not entries)
@@ -808,11 +826,8 @@ class SeriesView(QtCore.QObject):
         if row is not None and row >= 0:
             self._load_row(int(row))
 
-    def _on_double_click(self, item):
-        self._load_row(self.list.row(item))
-
     def _load_row(self, row: int):
-        entry = self.entry(row)
+        entry = self.panel.entry(row)
         if entry is not None and entry.volume is None and entry.info is not None \
                 and self.panel.load_btn.isEnabled():
             self.panel.load_requested.emit(row)

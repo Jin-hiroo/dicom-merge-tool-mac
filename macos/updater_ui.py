@@ -1,8 +1,6 @@
 """アプリメニューの「head3Dv1 について」「アップデートを確認…」。
 
-macOS では QAction の menuRole により、Qt がこれらを自動的に
-アプリケーションメニュー (画面左上の「head3Dv1」) へ移す。
-通信・展開は QThread で行い、UI は止めない。
+macOS では menuRole によりアプリケーションメニューへ移る。通信・展開は QThread で行う。
 """
 from __future__ import annotations
 

@@ -1,23 +1,9 @@
 """3D ビューの真ん中 (回転の中心) に重ねて描く XYZ 軸。
 
-元コードの軸の印 (vtkOrientationMarkerWidget と vtkAxesActor。元は左下の小さな印) を
-そのまま使い、次のように変える。
-- 3D ビューの真ん中に、画面の大きさによらない一定の大きさ (論理ピクセル) で置く
-- 見た目は Fusion の軸の印にならう: 矢じりのない細い線 (陰を付けない平らな色。
-  X 赤、Y 緑、Z 青) と、線の先の小さな太字の X / Y / Z
-- 暗い背景でも明るいモデルの上でも読める色と字にする
-- X / Y / Z の字は、軸の線に重ならない場所に毎回置き直す
-
-字の置き場所: vtkAxesActor の字は 3D の決まった点に付くので、軸が手前や奥を向くと
-線の先に重なる。そこで vtkAxesActor の字は消し、自分の字 (vtkTextActor) を
-軸の印のレンダラーに足して、描くたびに画面上で次のように置く。
-- 字は、その軸の線が画面で伸びる向きに出し、3 本のどの線 (線の部品を囲む箱を
-  画面に写した点の凸包) にも、先に置いた字にも重ならない、いちばん近い所に置く
-  (分離軸の定理で、重ならない最小の距離を計算する)
-- 軸がほぼ真っすぐ手前か奥を向くときは、線がほとんど点になるので、
-  8 方向のうち、重ならずに最も近くに置ける向きに出す
-- 軸の印の領域からはみ出さないように収め、収めて重なるなら別の向きを試す。
-  どこにも置けない (とても狭い窓) ときは、その字を出さない
+元コードの軸の印 (vtkOrientationMarkerWidget と vtkAxesActor) を真ん中に一定の大きさで置き、
+矢じりのない細い線 (X 赤、Y 緑、Z 青) にする。X / Y / Z の字は自分の vtkTextActor で、描くたびに
+どの線にも先に置いた字にも重ならない、いちばん近い所に置く (分離軸の定理)。軸がほぼ手前か奥を
+向くときは 8 方向から選び、領域に収まらなければ字を出さない。
 """
 from __future__ import annotations
 
@@ -40,6 +26,7 @@ EPS = 1e-6                 # 境目ちょうどの比較で、浮動小数の誤
 END_ON = 0.2               # 画面での軸の長さがこの割合より短いと「真っすぐ手前か奥」とみなす
 # 軸がほぼ真っすぐ手前か奥を向くときに字を出す向きの候補
 FALLBACK_DIRECTIONS = tuple((np.cos(a), np.sin(a)) for a in np.radians(np.arange(8) * 45 + 22.5))
+FALLBACK_UNITS = [np.asarray(d) / np.linalg.norm(d) for d in FALLBACK_DIRECTIONS]
 
 
 def convex_hull(points) -> np.ndarray:
@@ -61,24 +48,19 @@ def convex_hull(points) -> np.ndarray:
 
 
 class Obstacle:
-    """字が重なってはいけない凸な形 (軸の線、置いた字の枠)。
-
-    分離軸の候補 (字の枠の 2 辺の向きと、凸包の各辺の法線) と、各軸に写した
-    範囲を、作るときに一度だけ計算しておく。
-    """
+    """字が重なってはいけない凸な形 (軸の線、置いた字の枠)。分離軸の候補 (字の枠の 2 辺の
+    向きと凸包の各辺の法線) と、各軸に写した範囲を作るときに一度だけ計算しておく。"""
 
     def __init__(self, points, pad: float = 0.0):
         """pad: 形の外側に足す幅 (線の太さの半分と、なめらかに描くにじみの分)。"""
         hull = convex_hull(points)
-        normals = [np.array([1.0, 0.0]), np.array([0.0, 1.0])]
-        for a, b in zip(hull, np.roll(hull, -1, axis=0)):
-            e = b - a
-            n = np.linalg.norm(e)
-            if n > 1e-9:
-                normals.append(np.array([-e[1], e[0]]) / n)
-        self.normals = np.asarray(normals)
+        e = np.roll(hull, -1, axis=0) - hull
+        n = np.sqrt(e[:, 0] * e[:, 0] + e[:, 1] * e[:, 1])
+        keep = n > 1e-9
+        self.normals = np.vstack([np.eye(2), np.column_stack([-e[keep, 1], e[keep, 0]])
+                                  / n[keep, None]])
         self.empty = len(hull) == 0
-        proj = hull @ self.normals.T if not self.empty else np.zeros((1, len(normals)))
+        proj = hull @ self.normals.T if not self.empty else np.zeros((1, len(self.normals)))
         self.maxs = proj.max(axis=0) + pad
         self.mins = proj.min(axis=0) - pad
 
@@ -139,7 +121,13 @@ def fits(center, size, obstacles, gap: float) -> bool:
 
 def clear_distance(origin, direction, size, obstacles, gap: float) -> float:
     """字の枠 (大きさ size) を origin から direction に動かすとき、どの形とも
-    gap 以上離れる最小の距離 t (>= 0)。見つからなければ inf。
+    gap 以上離れる最小の距離 t (>= 0)。見つからなければ inf。"""
+    d = np.asarray(direction, float)
+    return float(_distances(origin, [d / np.linalg.norm(d)], size, obstacles, gap)[0])
+
+
+def _distances(origin, units, size, obstacles, gap: float) -> np.ndarray:
+    """clear_distance を長さ 1 の向き units ごとにまとめて計算する。
 
     形ごとに分離軸の定理を使う: 分離軸 n で離れるのは t がある値以上か以下の
     ときなので、離れる t の範囲は「t >= 下限のいちばん小さいもの」または
@@ -148,24 +136,22 @@ def clear_distance(origin, direction, size, obstacles, gap: float) -> float:
     """
     obs = _as_obstacles(obstacles)
     if not len(obs):
-        return 0.0
-    d = np.asarray(direction, float)
-    d = d / np.linalg.norm(d)
+        return np.zeros(len(units))
     n, _, _, starts = obs.arrays()
     above, below = obs.margins(origin, size, gap)
-    s = n @ d
-    flat = np.abs(s) < 1e-9                             # 動かしても変わらない分離軸
+    above, below = above[:, None], below[:, None]
+    s = np.column_stack([n @ d for d in units])          # 分離軸 x 向き
+    flat = np.abs(s) < 1e-9                               # 動かしても変わらない分離軸
     always = np.logical_or.reduceat(flat & ((above <= EPS) | (below >= -EPS)), starts)
     safe = np.where(flat, 1.0, s)
     up, down = above / safe, below / safe
-    low = np.where(flat, np.inf, np.where(s > 0, up, down))
-    high = np.where(flat, -np.inf, np.where(s > 0, down, up))
-    lo = np.minimum.reduceat(low, starts)
-    hi = np.maximum.reduceat(high, starts)
-    candidates = np.unique(np.concatenate([[0.0], lo[np.isfinite(lo) & (lo > 0)]]))
-    ok = (always | (candidates[:, None] >= lo - EPS)
-          | (candidates[:, None] <= hi + EPS)).all(axis=1)
-    return float(candidates[ok][0]) if ok.any() else np.inf
+    lo = np.minimum.reduceat(np.where(flat, np.inf, np.where(s > 0, up, down)), starts)
+    hi = np.maximum.reduceat(np.where(flat, -np.inf, np.where(s > 0, down, up)), starts)
+    # 候補 (0 と、各形の正の下限) のうち、すべての形で離れる最小のもの
+    cand = np.vstack([np.zeros((1, len(units))), np.where(np.isfinite(lo) & (lo > 0), lo, np.inf)])
+    ok = (always[None] | (cand[:, None] >= lo[None] - EPS)
+          | (cand[:, None] <= hi[None] + EPS)).all(axis=1) & np.isfinite(cand)
+    return np.where(ok, cand, np.inf).min(axis=0)
 
 
 def place_label(origin, preferred, size, obstacles, gap: float, area, snap=None,
@@ -203,8 +189,8 @@ def place_label(origin, preferred, size, obstacles, gap: float, area, snap=None,
         c = at(preferred, clear_distance(o, preferred, size, obstacles, gap))
         if c is not None:
             return c
-    tries = sorted((clear_distance(o, d, size, obstacles, gap), d) for d in FALLBACK_DIRECTIONS)
-    for t, d in tries:
+    ts = _distances(o, FALLBACK_UNITS, size, obstacles, gap)
+    for t, d in sorted(zip(ts.tolist(), FALLBACK_DIRECTIONS)):
         c = at(d, t)
         if c is not None:
             return c
@@ -234,6 +220,7 @@ class CenterAxes:
         self._line_ratio = None
         self._sizes = [(0.0, 0.0)] * 3
         self._offsets = [(0.0, 0.0)] * 3
+        self._state = self._bounds = None
 
         parts = vtk.vtkPropCollection()
         self.axes.GetActors(parts)                       # 棒 3 本と先の円すい 3 つ
@@ -369,15 +356,17 @@ class CenterAxes:
         if not np.allclose(self.marker.GetViewport(), viewport):
             self.marker.SetViewport(*viewport)
 
-    def _projector(self):
+    def _matrix(self) -> tuple:
+        ren = self.renderer
+        return ren.GetActiveCamera().GetCompositeProjectionTransformMatrix(
+            ren.GetTiledAspectRatio(), -1, 1).GetData()
+
+    def _projector(self, m=None):
         """3D の点 (N x 3) を表示座標 (N x 2) に写す関数 (WorldToDisplay と同じ計算を
         行列でまとめて行う。点ごとに VTK を呼ぶと描くたびに時間がかかるため)。"""
-        ren = self.renderer
-        cam = ren.GetActiveCamera()
-        m = cam.GetCompositeProjectionTransformMatrix(ren.GetTiledAspectRatio(), -1, 1)
-        mat = np.array([[m.GetElement(i, j) for j in range(4)] for i in range(4)])
+        mat = np.reshape(self._matrix() if m is None else m, (4, 4))
         w, h = self.window.GetSize()
-        vx0, vy0, vx1, vy1 = ren.GetViewport()
+        vx0, vy0, vx1, vy1 = self.renderer.GetViewport()
 
         def project(points) -> np.ndarray:
             pts = np.atleast_2d(np.asarray(points, float))
@@ -388,28 +377,28 @@ class CenterAxes:
             return np.column_stack([x, y])
         return project
 
-    def _arrow_points(self, project) -> list[np.ndarray]:
-        """軸ごとの、線の部品 (棒と、長さ 0 の矢じり) を囲む箱の角を画面に写した点。"""
-        corners: list[list] = [[], [], []]
-        for part in self._parts:
-            b = part.GetBounds()
-            center = np.array([(b[0] + b[1]) / 2, (b[2] + b[3]) / 2, (b[4] + b[5]) / 2])
-            axis = int(np.argmax(np.abs(center)))
-            corners[axis] += [(x, y, z) for x in b[0:2] for y in b[2:4] for z in b[4:6]]
-        return [project(c) if c else np.zeros((0, 2)) for c in corners]
+    def _corners(self, bounds) -> list:
+        """軸ごとの、線の部品 (棒と、長さ 0 の矢じり) を囲む箱の角 (部品の大きさで覚える)。"""
+        if bounds != self._bounds:
+            corners: list[list] = [[], [], []]
+            for b in bounds:
+                center = np.array([(b[0] + b[1]) / 2, (b[2] + b[3]) / 2, (b[4] + b[5]) / 2])
+                corners[int(np.argmax(np.abs(center)))] += [
+                    (x, y, z) for x in b[0:2] for y in b[2:4] for z in b[4:6]]
+            self._bounds = bounds
+            self._corner_points = [np.asarray(c, float).reshape(-1, 3) for c in corners]
+        return self._corner_points
 
     def _measure(self, dpi: float):
-        """字の枠の大きさと、置く点 (字の位置) から見た枠の真ん中のずれ。
-
-        枠は置く点に対して上下左右に同じではない (影は右下に出る) ので、ずれも使う。
-        """
+        """字の枠の大きさと、置く点から見た枠の真ん中のずれ (影は右下に出るので枠は
+        置く点に対して上下左右に同じではない)。"""
         text = vtk.vtkTextRenderer.GetInstance()
         sizes, offsets = [], []
         for actor in self.labels:
             box = [0, 0, 0, 0]
             if text.GetBoundingBox(actor.GetTextProperty(), actor.GetInput(), box,
                                    int(round(dpi))):
-                # box は端のピクセルを含む範囲 (右端と上端も字の一部)
+                # box は端のピクセルを含む範囲
                 sizes.append((float(box[1] - box[0] + 1), float(box[3] - box[2] + 1)))
                 offsets.append(((box[0] + box[1] + 1) / 2, (box[2] + box[3] + 1) / 2))
             else:
@@ -420,29 +409,37 @@ class CenterAxes:
 
     def _place_labels(self, *_):
         """字を線に重ならない場所に置く (軸の印のカメラが今の向きになった後に呼ばれる)。"""
-        dpi = self.window.GetDPI()
+        m = self._matrix()
+        dpi, ratio = self.window.GetDPI(), self._pixel_ratio()
+        state = (m, self.window.GetSize(), self.renderer.GetViewport(), dpi, ratio,
+                 self.axes.GetTotalLength(), tuple(part.GetBounds() for part in self._parts))
+        if state == self._state:
+            return                      # 何も動いていなければ字もそのまま
+        self._state = state
         if dpi != self._label_dpi:
             self._label_dpi = dpi
             self._measure(dpi)
-        ratio = self._pixel_ratio()
         gap = LABEL_GAP * ratio
-        project = self._projector()
-        origin = project((0.0, 0.0, 0.0))[0]
+        lengths = state[5]
+        corners = self._corners(state[6])
+        counts = np.cumsum([5] + [len(c) for c in corners])
+        # 真ん中、画面の右向きの 1、各軸の線の先、線の部品の角をまとめて写す
+        points = self._projector(m)(np.vstack([np.zeros((1, 3)), self._camera_right()[None],
+                                               np.diag(lengths), *corners]))
+        origin = points[0]
+        unit = np.linalg.norm(points[1] - origin)
+        tips = points[2:5]
         # 線は太さの半分と、なめらかに描くにじみ (1 ピクセル) の分だけ太らせて考える
         pad = AXIS_LINE_WIDTH * ratio / 2 + 1.0
-        obstacles = Obstacles(Obstacle(points, pad) for points in self._arrow_points(project))
-        lengths = self.axes.GetTotalLength()
-        w, h = self.window.GetSize()
-        vx0, vy0, vx1, vy1 = self.renderer.GetViewport()
+        obstacles = Obstacles(Obstacle(points[a:b], pad) for a, b in zip(counts, counts[1:]))
+        w, h = state[1]
+        vx0, vy0, vx1, vy1 = state[2]
         # VTK は領域の端をピクセルに丸めて切り取るので、内側の整数ピクセルに 1 つ余裕を持たせる
         area = (np.ceil(vx0 * w) + 1, np.ceil(vy0 * h) + 1,
                 np.floor(vx1 * w) - 1, np.floor(vy1 * h) - 1)
-        unit = np.linalg.norm(project(self._camera_right())[0] - origin)   # 1 の長さ
-        tips = project(np.diag(lengths))                # 各軸の線の先
         wanted = [preferred_direction(tips[i] - origin, unit * lengths[i]) for i in range(3)]
         # 向きが決まっている字から置き、置いた字の枠も後の字がよける形に加える
-        order = sorted(range(3), key=lambda i: wanted[i] is None)
-        for i in order:
+        for i in sorted(range(3), key=lambda i: wanted[i] is None):
             actor, size = self.labels[i], self._sizes[i]
             offset = np.asarray(self._offsets[i])
 
@@ -464,9 +461,7 @@ class CenterAxes:
     def _camera_right(self) -> np.ndarray:
         """画面の右向きの、長さ 1 の向き (軸の印のカメラ)。"""
         cam = self.renderer.GetActiveCamera()
-        d = np.asarray(cam.GetDirectionOfProjection())
-        up = np.asarray(cam.GetViewUp())
-        right = np.cross(d, up)
+        right = np.cross(cam.GetDirectionOfProjection(), cam.GetViewUp())
         n = np.linalg.norm(right)
         return right / n if n > 1e-9 else np.array([1.0, 0.0, 0.0])
 

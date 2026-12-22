@@ -333,6 +333,32 @@ def test_queued_thumbnails_are_dropped_with_their_cache_and_on_quit(qapp):
     assert not cache.image(vol, 300, (1, 0, 0)).isNull()
 
 
+def test_late_thumbnail_goes_only_to_the_request_that_made_it(qapp):
+    # 計算中に一覧から消えたボリュームの結果は、同じ key で頼み直した分に入れない
+    # (消えたボリュームの id を新しいボリュームが使い回すと key が同じになる)
+    started, gate = threading.Event(), threading.Event()
+    blocker = series_view._executor().submit(lambda: started.set() or gate.wait(10))
+    assert started.wait(30)
+    try:
+        vol = _volume([(5, 35, 5, 35, 5, 35)])
+        cache = series_view.ThumbnailCache()
+        cache.image(vol, 300, (1, 0, 0))
+        key, (_, _, first) = next(iter(cache._pending.items()))
+        cache.forget_except([])                                 # 一覧から消えた
+        cache.image(vol, 300, (1, 0, 0))                        # 同じ key で頼み直す
+        second = cache._pending[key][2]
+        assert second != first
+        cache._on_relay(first, key, None)                       # 前の分が遅れて届く
+        assert cache._pending[key][2] == second and key not in cache._shades
+    finally:
+        gate.set()
+    assert blocker.result() is True
+    assert cache.wait()
+    qapp.processEvents()
+    assert not cache._pending
+    assert not cache.image(vol, 300, (1, 0, 0)).isNull()
+
+
 def test_wrap_cache_tells_letter_spacing_apart(qapp):
     font = QtGui.QFont(qapp.font())
     text = "CT シリーズ 頭部から頸部まで 造影あり 2 回目"

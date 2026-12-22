@@ -169,7 +169,7 @@ def tint(shade_mask, color) -> QtGui.QImage:
 
 
 class _Relay(QtCore.QObject):
-    done = QtCore.pyqtSignal(object, object, object)    # 頼んだ cache の番号, key, (shade, mask) | None
+    done = QtCore.pyqtSignal(object, object, object)    # 頼みごとの番号, key, (shade, mask) | None
     stopped = QtCore.pyqtSignal()
 
 
@@ -220,7 +220,6 @@ class ThumbnailCache(QtCore.QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._token = next(_TOKENS)
         self._jobs: set = set()                         # 作りかけ (wait 用)
         _RELAY.done.connect(self._on_relay)             # 消えると Qt が切る
         _RELAY.stopped.connect(self._drop_cancelled)
@@ -228,7 +227,7 @@ class ThumbnailCache(QtCore.QObject):
         weakref.finalize(self, _cancel, self._jobs)
         self._shades: OrderedDict = OrderedDict()       # key -> (volume, result)
         self._images: OrderedDict = OrderedDict()       # (key, color) -> QImage
-        self._pending: dict = {}                        # key -> (volume, job) (計算中)
+        self._pending: dict = {}                        # key -> (volume, job, 番号) (計算中)
 
     def image(self, volume, threshold, color) -> QtGui.QImage | None:
         """出来ていれば画像を返す。まだなら作り始めて None を返す。"""
@@ -236,8 +235,9 @@ class ThumbnailCache(QtCore.QObject):
         hit = self._shades.get(key)
         if hit is None or hit[0] is not volume:          # id の使い回しに備える
             if key not in self._pending:
-                job = _executor().submit(_make_shade, self._token, key, volume, threshold)
-                self._pending[key] = (volume, job)
+                token = next(_TOKENS)                   # 結果をこの頼みごとだけに結び付ける
+                job = _executor().submit(_make_shade, token, key, volume, threshold)
+                self._pending[key] = (volume, job, token)
                 self._jobs.add(job)
                 job.add_done_callback(self._jobs.discard)
             return None
@@ -259,28 +259,28 @@ class ThumbnailCache(QtCore.QObject):
     def forget_except(self, volumes):
         """一覧から消えたボリュームの分を捨てる (memmap を掴み続けないように)。
 
-        計算中のものも忘れる。終わって戻ってきても _on_done が捨てる。
+        計算中のものも忘れる。終わって戻ってきても _on_relay が捨てる。
         """
         keep = {id(v) for v in volumes if v is not None}
         for store in (self._shades, self._pending):
-            for key in [k for k, (volume, _) in store.items() if id(volume) not in keep]:
+            for key in [k for k, v in store.items() if id(v[0]) not in keep]:
                 del store[key]
         self._drop(lambda key: key[0] in keep)
 
     def _drop_cancelled(self):
         # 取り消した分は完了の通知が来ない。次にまた頼めるようにする
-        for key in [k for k, (_, job) in self._pending.items() if job.cancelled()]:
+        for key in [k for k, v in self._pending.items() if v[1].cancelled()]:
             del self._pending[key]
 
     def _on_relay(self, token, key, result):
-        if token == self._token:
+        # 別の cache の分、計算中に一覧から消えた分、消えたボリュームの id を
+        # 使い回した新しいボリュームを頼み直した後に届いた前の分は捨てる
+        pending = self._pending.get(key)
+        if pending is not None and pending[2] == token:
             self._on_done(key, result)
 
     def _on_done(self, key, result):
-        pending = self._pending.pop(key, None)
-        if pending is None:                 # 計算中に一覧から消えた
-            return
-        volume, _ = pending
+        volume = self._pending.pop(key)[0]
         self._drop(lambda k: k != key)      # id の使い回しで残った前の色付き画像
         self._shades[key] = (volume, result)
         self._shades.move_to_end(key)

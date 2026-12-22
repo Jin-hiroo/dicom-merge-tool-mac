@@ -136,6 +136,17 @@ def test_icon_key_is_the_same_every_launch(qapp, tmp_path):
     assert mac_style.write_icons(tmp_path) == icons and png.stat().st_mtime_ns == written
 
 
+def test_icons_mixed_with_another_version_are_redrawn(qapp, tmp_path):
+    # 絵の違う版が同時に描くと、両方の印が残って絵が混ざっていることがある
+    icons = mac_style.write_icons(tmp_path)
+    check = tmp_path / "check.png"
+    check.write_bytes(b"not the current drawing")
+    (tmp_path / ".icons-0123456789ab").touch()
+    assert mac_style.write_icons(tmp_path) == icons
+    assert not QtGui.QImage(str(check)).isNull()
+    assert not (tmp_path / ".icons-0123456789ab").exists()
+
+
 def test_icon_cleanup_only_removes_generated_files(qapp, tmp_path):
     notes = tmp_path / ".icons-notes"
     notes.write_text("keep")
@@ -196,8 +207,7 @@ def test_interleaved_icon_rebuilds(qapp, tmp_path, monkeypatch, during_cleanup):
     pngs = {f"{name}{suffix}.png" for name in mac_style.ICONS for suffix in ("", "@2x")}
     assert {p.name for p in tmp_path.iterdir()} == pngs | {stamp}
     assert all(not QtGui.QImage(str(tmp_path / name)).isNull() for name in pngs)
-    if during_cleanup:
-        assert not published                           # 先に揃ったので描き直さない
-    else:
-        assert published and published[0] == published[1]
+    assert stamp in published                          # 掃除した側も最後まで描いて印を置く
+    if not during_cleanup:
+        assert published[0] == published[1]            # 拒まれた置き換えをやり直した
         assert published[-1] == stamp and set(published[:-1]) == pngs

@@ -353,18 +353,23 @@ def write_icons(folder: Path) -> dict[str, str] | None:
             have = {e.name for e in os.scandir(folder) if e.is_file(follow_symlinks=False)}
         except FileNotFoundError:
             return False
-        return stamp in have and have >= pngs
+        # 別の絵の版と同時に描くと印が 2 つ残り、絵が混ざっていることがある。そのときは描き直す
+        stamps = {name for name in have if re.fullmatch(r"\.icons-[0-9a-f]{12}", name)}
+        return stamps == {stamp} and have >= pngs
 
     try:
         if not ready():
             folder.mkdir(parents=True, exist_ok=True)
+            # 揃っていない (混ざっている) 絵に印を残すと、古い印を消した後に揃って見える
+            (folder / stamp).unlink(missing_ok=True)
             _clean_icons(folder, stamp, pngs)
-            if not ready():                         # 先に揃ったら描き直さない
-                for name, (shape, color) in ICONS.items():
-                    for scale, suffix in ((1, ""), (2, "@2x")):
-                        path = folder / f"{name}{suffix}.png"
-                        _publish_icon(path, _draw_icon(shape, color, scale))
-                _publish_icon(folder / stamp)
+            # 掃除の間に揃って見えても描き直す。別の版の印を消した後は、その版の絵が
+            # 混ざっていても印だけでは分からない (描くのは小さな絵 12 枚で一瞬)
+            for name, (shape, color) in ICONS.items():
+                for scale, suffix in ((1, ""), (2, "@2x")):
+                    path = folder / f"{name}{suffix}.png"
+                    _publish_icon(path, _draw_icon(shape, color, scale))
+            _publish_icon(folder / stamp)
     except OSError as exc:
         log.warning("チェックボックスなどの印を用意できませんでした: %s", exc)
         return None

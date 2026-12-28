@@ -1,13 +1,15 @@
-"""作業の手順タブと、畳める左右のパネル (元コードの部品は置き場所だけ変える)。
+"""作業の手順と、畳める左右のパネル (元コードの部品は置き場所だけ変える)。
 
-最上段に手順のタブ (読込 → セグメント → 位置合わせ → 結合・書出し) を並べ、右には選んだ手順の
-道具だけを出す。使えない手順は薄くして理由をツールチップとステータスバーに出す。左右のパネルは
-« / » で畳め、状態は QSettings に残す。元コードの mode_tabs (位置合わせ / プレビュー) は隠し、
-右端に「プレビュー」の切替を置く。手順の可否に「処理中」は使わない (タブがちらつくため)。
+最上段の真ん中に手順 (読込 → セグメント → 位置合わせ → 結合・書出し) を並べ、右には選んだ手順の
+道具だけを出す。「次へ」は右のパネルの下端にいつも見える。使えない手順は薄くして理由を
+ツールチップとステータスバーに出す。左右のパネルは最上段の両端のボタンで畳め、状態は QSettings に
+残す。元コードの mode_tabs (位置合わせ / プレビュー) は隠し、右に「プレビュー」の切替を置く。
+手順の可否に「処理中」は使わない (ボタンがちらつくため)。
 """
 from __future__ import annotations
 
 import logging
+import re
 from functools import lru_cache
 
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -38,9 +40,11 @@ PREVIEW_TIP = ("選んだ 1 件だけを表示して中身を確かめる。\n"
 SETTINGS_LEFT = "layout/left_collapsed"
 SETTINGS_RIGHT = "layout/right_collapsed"
 
-RIGHT_MIN_WIDTH = 320
-RIGHT_MAX_WIDTH = 420
+LEFT_MIN_WIDTH, LEFT_MAX_WIDTH = 236, 340
+RIGHT_MIN_WIDTH = 300
+RIGHT_MAX_WIDTH = 360
 ICON_PX = 16
+BAR_HEIGHT = 46
 
 
 # ---------------------------------------------------------------------------
@@ -66,10 +70,16 @@ def step_reasons(has_loaded: bool, fixed, moving, preview_mode: bool, why_disabl
     return reasons
 
 
+def breakable(name: str) -> str:
+    """空白の無い長い名前 (BONE_RECON_3D など) も折り返せるよう、幅 0 の空白を入れる。"""
+    name = re.sub(r"(?<=[_\-./^])(?=[^\s])", "\u200b", str(name))
+    return re.sub(r"([!-~]{16})(?=[!-~])", "\\1\u200b", name)
+
+
 def load_hint(n_entries: int, n_loaded: int, fixed, moving) -> str:
     """読込の手順で、次にすることを 1 行で返す。"""
     if n_entries == 0:
-        return "DICOM フォルダを追加してください。"
+        return "フォルダを追加すると、中の CT シリーズが左に並びます。"
     if n_loaded == 0:
         return "一覧のシリーズを読み込んでください (ダブルクリック)。"
     if fixed is None:
@@ -170,34 +180,35 @@ def _tool_button(name: str, text: str, tip: str) -> QtWidgets.QToolButton:
 def _step_button(name: str, text: str, icon: QtGui.QIcon) -> QtWidgets.QToolButton:
     button = _tool_button(name, text, "")
     button.setIcon(icon)
-    button.setIconSize(QtCore.QSize(ICON_PX, ICON_PX))
+    button.setIconSize(QtCore.QSize(ICON_PX + 6, ICON_PX))      # 絵と字の間を空ける
     button.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
     button.setCheckable(True)
     return button
 
 
-class PaneHeader(QtWidgets.QWidget):
-    """パネルの見出しの帯 (文字と、畳むボタン)。"""
-
-    collapse_requested = QtCore.pyqtSignal()
-
-    def __init__(self, title: str, arrow: str, tip: str, parent=None):
-        super().__init__(parent)
-        self.setObjectName("paneHeader")
-        self.setAttribute(QtCore.Qt.WA_StyledBackground, True)
-        row = QtWidgets.QHBoxLayout(self)
-        row.setContentsMargins(10, 0, 4, 0)
-        row.setSpacing(4)
-        self.label = _label(title, "paneTitle")
-        self.button = _tool_button("paneCollapse", arrow, tip)
-        self.button.setAutoRaise(True)
-        self.button.clicked.connect(self.collapse_requested)
-        row.addWidget(self.label, 1)
-        row.addWidget(self.button)
-        self.setFixedHeight(28)
-
-    def set_title(self, title: str):
-        self.label.setText(title)
+def _pane_icon(side: str) -> QtGui.QIcon:
+    """パネルの開閉の印。開いているときは、その側の列を塗る。"""
+    def icon(filled):
+        def paint(p, color):
+            p.setPen(QtGui.QPen(color, 1.3))
+            p.drawRoundedRect(QtCore.QRectF(1.7, 2.7, 12.6, 10.6), 2, 2)
+            x = 6.0 if side == "left" else 10.0
+            p.drawLine(QtCore.QPointF(x, 3), QtCore.QPointF(x, 13))
+            if filled:
+                fill = QtGui.QColor(color)
+                fill.setAlpha(110)
+                p.fillRect(QtCore.QRectF(2.4 if side == "left" else x, 3.4, x - 2.4 if
+                                         side == "left" else 13.6 - x, 9.2), fill)
+        return paint
+    I = QtGui.QIcon
+    result = make_icon(ICON_PX, icon(False), ((TEXT_MUTED, I.Normal, I.Off),
+                                              (TEXT, I.Active, I.Off)))
+    on = make_icon(ICON_PX, icon(True), ((TEXT_MUTED, I.Normal, I.On), (TEXT, I.Active, I.On)))
+    for mode in (I.Normal, I.Active):
+        for scale in (1, 2):
+            pixmap = on.pixmap(QtCore.QSize(ICON_PX * scale, ICON_PX * scale), mode, I.On)
+            result.addPixmap(pixmap, mode, I.On)
+    return result
 
 
 class LoadPanel(QtWidgets.QWidget):
@@ -206,17 +217,17 @@ class LoadPanel(QtWidgets.QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QtWidgets.QVBoxLayout(self)
-        # 元コードのパネル (枠の余白 + レイアウトの余白) と中身の位置を揃える
-        layout.setContentsMargins(19, 19, 19, 10)
+        layout.setContentsMargins(16, 0, 16, 10)      # 元コードのパネルの枠の余白と同じ
         layout.setSpacing(6)
-        self.add_btn = QtWidgets.QPushButton("＋ DICOM フォルダを追加…")
+        self.add_btn = QtWidgets.QPushButton("DICOM フォルダを追加…")
         self.add_btn.setToolTip("DICOM フォルダを選んで、中のシリーズを一覧に並べる")
         self.add_btn.setProperty("primary", True)
+        self.add_btn.setMinimumHeight(34)
         self.hint = _label("", "stepHint", wrap=True)
         self.title = _label("なし", "loadTitle", wrap=True)
         self.detail = _label("", "loadDetail", wrap=True)
-        for item in (self.add_btn, self.hint, 6, _label("選択中のシリーズ", "sectionLabel"),
-                     self.title, self.detail, 6, _label("役割", "sectionLabel")):
+        for item in (self.add_btn, self.hint, 12, _label("選択中のシリーズ", "sectionLabel"),
+                     self.title, self.detail, 12, _label("役割", "sectionLabel")):
             if isinstance(item, int):
                 layout.addSpacing(item)
             else:
@@ -234,10 +245,14 @@ class LoadPanel(QtWidgets.QWidget):
     def update_state(self, entries, current, fixed, moving):
         loaded = sum(1 for e in entries if getattr(e, "loaded", False))
         self.hint.setText(load_hint(len(entries), loaded, fixed, moving))
-        self.title.setText("なし" if current is None else str(getattr(current, "title", "")))
+        self.title.setText("なし" if current is None else breakable(getattr(current, "title", "")))
+        set_flag(self.title, "unset", current is None)
         self.detail.setText(current.detail() if hasattr(current, "detail") else "")
+        self.detail.setVisible(bool(self.detail.text()))
+        # 2 つとも決まったら、次に押すのは「次へ」。追加は控えめにする
+        set_flag(self.add_btn, "primary", fixed is None or moving is None)
         for label, entry in ((self.fixed_label, fixed), (self.moving_label, moving)):
-            label.setText(entry.title if entry is not None else "未設定")
+            label.setText(breakable(entry.title) if entry is not None else "未設定")
             set_flag(label, "unset", entry is None)
 
 
@@ -262,7 +277,7 @@ class WorkflowSteps(QtCore.QObject):
         self.load_panel = LoadPanel()
         self.load_panel.add_btn.clicked.connect(window.series_panel.add_folder_requested)
         self.right = self._build_right()
-        self._build_left_header()
+        self._strip_left()
         # replaceWidget は前の幅を引き継ぐ (insertWidget では右の幅が変わる)
         splitter.replaceWidget(splitter.indexOf(old_right), self.right)
         old_right.hide()
@@ -353,26 +368,39 @@ class WorkflowSteps(QtCore.QObject):
         bar = QtWidgets.QWidget()
         bar.setObjectName("stepBar")
         bar.setAttribute(QtCore.Qt.WA_StyledBackground, True)
-        row = QtWidgets.QHBoxLayout(bar)
-        row.setContentsMargins(6, 0, 6, 0)
-        row.setSpacing(0)
+        # 左・真ん中・右の 3 つに分け、左右を同じ幅で伸ばして手順を窓の真ん中に置く
+        grid = QtWidgets.QGridLayout(bar)
+        grid.setContentsMargins(8, 0, 8, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(2, 1)
 
-        self.open_left_btn = self._edge_button("»", "シリーズ一覧を開く")
-        self.open_left_btn.clicked.connect(lambda: self.set_left_collapsed(False))
-        row.addWidget(self.open_left_btn)
+        self.left_btn = self._pane_toggle("left", "シリーズ一覧")
+        self.left_btn.clicked.connect(lambda on: self.set_left_collapsed(not on))
+        grid.addWidget(self.left_btn, 0, 0, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
 
+        steps = QtWidgets.QWidget()
+        row = QtWidgets.QHBoxLayout(steps)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
         self.group = QtWidgets.QButtonGroup(bar)
         self.group.setExclusive(True)
         self.buttons: dict[str, QtWidgets.QToolButton] = {}
         for i, (key, name, _tip) in enumerate(STEPS):
             if i:
-                row.addWidget(_label("›", "stepArrow"))
+                link = _label("", "stepLink")
+                link.setFixedSize(12, 1)
+                row.addWidget(link, 0, QtCore.Qt.AlignVCenter)
             button = self.buttons[key] = _step_button("stepButton", name, step_icon(key))
             button.clicked.connect(lambda _=False, k=key: self._on_step_clicked(k))
             self.group.addButton(button)
             row.addWidget(button)
-        row.addStretch(1)
+        grid.addWidget(steps, 0, 1)
 
+        right = QtWidgets.QWidget()
+        row = QtWidgets.QHBoxLayout(right)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
         self.preview_btn = None
         if self._mode_index is not None:
             self.preview_btn = _step_button("previewToggle", "プレビュー", step_icon("preview"))
@@ -380,18 +408,23 @@ class WorkflowSteps(QtCore.QObject):
             self.preview_btn.setToolTip(PREVIEW_TIP)
             self.preview_btn.clicked.connect(self.set_preview)
             row.addWidget(self.preview_btn)
-
-        self.open_right_btn = self._edge_button("«", "道具のパネルを開く")
-        self.open_right_btn.clicked.connect(lambda: self.set_right_collapsed(False))
-        row.addWidget(self.open_right_btn)
-        bar.setFixedHeight(38)
+        self.right_btn = self._pane_toggle("right", "道具のパネル")
+        self.right_btn.clicked.connect(lambda on: self.set_right_collapsed(not on))
+        row.addWidget(self.right_btn)
+        grid.addWidget(right, 0, 2, QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        bar.setFixedHeight(BAR_HEIGHT)
         return bar
 
     @staticmethod
-    def _edge_button(text: str, tip: str) -> QtWidgets.QToolButton:
-        button = _tool_button("paneOpen", text, tip)
-        button.setAutoRaise(True)
-        button.hide()
+    def _pane_toggle(side: str, name: str) -> QtWidgets.QToolButton:
+        """パネルの開閉。いつも同じ場所にあり、開いている間は押された状態になる。"""
+        button = _tool_button("paneToggle", "", f"{name}を畳む")
+        button.setAccessibleName(name)
+        button.setProperty("pane", name)
+        button.setIcon(_pane_icon(side))
+        button.setIconSize(QtCore.QSize(ICON_PX, ICON_PX))
+        button.setCheckable(True)
+        button.setChecked(True)
         return button
 
     def _build_right(self) -> QtWidgets.QWidget:
@@ -400,9 +433,9 @@ class WorkflowSteps(QtCore.QObject):
         layout = QtWidgets.QVBoxLayout(right)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self.right_header = PaneHeader(STEP_NAMES[self.current], "»", "道具のパネルを畳む")
-        self.right_header.collapse_requested.connect(lambda: self.set_right_collapsed(True))
-        layout.addWidget(self.right_header)
+        self.right_title = _label(STEP_NAMES[self.current], "paneTitle")
+        self.right_title.setContentsMargins(16, 14, 16, 12)
+        layout.addWidget(self.right_title)
         self.stack = QtWidgets.QStackedWidget()
         layout.addWidget(self.stack, 1)
         self.pages: dict[str, QtWidgets.QWidget] = {}
@@ -421,41 +454,45 @@ class WorkflowSteps(QtCore.QObject):
         return right
 
     def _page(self, key: str) -> QtWidgets.QVBoxLayout:
-        """key の手順のページを作り、パネルを入れる列を返す。"""
+        """key の手順のページを作り、パネルを入れる列を返す。
+
+        「次へ」はスクロールの外の下端に置き、道具が長くてもいつも見えるようにする。
+        """
+        page = QtWidgets.QWidget()
+        outer = QtWidgets.QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         holder = QtWidgets.QWidget()
         column = QtWidgets.QVBoxLayout(holder)
-        column.setContentsMargins(0, 0, 0, 8)
+        column.setContentsMargins(0, 2, 0, 8)
         column.setSpacing(0)
         column.addStretch(1)
+        outer.addWidget(scroll, 1)
         following = next_step(key)
         if following is not None:
-            button = QtWidgets.QPushButton(f"次へ: {STEP_NAMES[following]}  ›")
+            button = QtWidgets.QPushButton(f"次へ: {STEP_NAMES[following]}")
             button.setObjectName("nextStep")
             button.clicked.connect(lambda _=False, k=following: self._on_step_clicked(k))
             self.next_buttons[key] = button
             row = QtWidgets.QHBoxLayout()
-            row.setContentsMargins(10, 8, 10, 0)
-            row.addStretch(1)
+            row.setContentsMargins(16, 10, 16, 16)
             row.addWidget(button)
-            column.addLayout(row)
+            outer.addLayout(row)
         scroll.setWidget(holder)
-        self.pages[key] = scroll
-        self.stack.addWidget(scroll)
+        self.pages[key] = page
+        self.stack.addWidget(page)
         return column
 
-    def _build_left_header(self):
+    def _strip_left(self):
+        """シリーズ一覧の見出しは series_view.py が出すので、枠の見出しは消す。"""
         panel = self.window.series_panel
-        title = panel.title() if isinstance(panel, QtWidgets.QGroupBox) else ""
-        self.left_header = PaneHeader(title or "シリーズ", "«", "シリーズ一覧を畳む")
-        self.left_header.collapse_requested.connect(lambda: self.set_left_collapsed(True))
-        layout = self.left.layout()
-        layout.insertWidget(0, self.left_header)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        self.left.layout().setContentsMargins(0, 0, 0, 0)
+        self.left.setMinimumWidth(LEFT_MIN_WIDTH)
+        self.left.setMaximumWidth(LEFT_MAX_WIDTH)
         if isinstance(panel, QtWidgets.QGroupBox):
             panel.setTitle("")
             panel.setProperty("pane", True)
@@ -487,7 +524,7 @@ class WorkflowSteps(QtCore.QObject):
     def _show_step(self, key: str):
         self.buttons[key].setChecked(True)
         self.stack.setCurrentWidget(self.pages[key])
-        self.right_header.set_title(STEP_NAMES[key])
+        self.right_title.setText(STEP_NAMES[key])
         self._sync_undo_shortcuts()
 
     # -- 状態の反映 ----------------------------------------------------------
@@ -539,6 +576,9 @@ class WorkflowSteps(QtCore.QObject):
             reason = self.reasons.get(next_step(key), "")
             button.setEnabled(not reason)
             button.setToolTip(reason or STEP_TIPS[next_step(key)])
+            # 読込は Fixed と Moving が決まったら、位置合わせは結合できるなら「次へ」を強調する
+            set_flag(button, "primary", key in ("load", "align") and not reason
+                     and fixed is not None and moving is not None)
         current = panel.current_entry() if hasattr(panel, "current_entry") else None
         self.load_panel.update_state(entries, current, fixed, moving)
         self._sync_preview_checked()
@@ -554,7 +594,7 @@ class WorkflowSteps(QtCore.QObject):
             self.set_right_collapsed(settings_bool(st.value(SETTINGS_RIGHT, False)), save=False)
 
     def _set_collapsed(self, side: str, pane: QtWidgets.QWidget,
-                       opener: QtWidgets.QToolButton, collapsed: bool, key: str, save: bool):
+                       toggle: QtWidgets.QToolButton, collapsed: bool, key: str, save: bool):
         index = self.splitter.indexOf(pane)
         if collapsed and not pane.isHidden():
             width = self.splitter.sizes()[index]
@@ -573,18 +613,19 @@ class WorkflowSteps(QtCore.QObject):
                 sizes[index] += give
                 sizes[widest] -= give
                 self.splitter.setSizes(sizes)
-        opener.setVisible(collapsed)
+        toggle.setChecked(not collapsed)
+        toggle.setToolTip(f"{toggle.property('pane')}を{'開く' if collapsed else '畳む'}")
         self._sync_undo_shortcuts()
         st = self._settings() if save else None
         if st is not None:
             st.setValue(key, bool(collapsed))
 
     def set_left_collapsed(self, collapsed: bool, save: bool = True):
-        self._set_collapsed("left", self.left, self.open_left_btn, collapsed,
+        self._set_collapsed("left", self.left, self.left_btn, collapsed,
                             SETTINGS_LEFT, save)
 
     def set_right_collapsed(self, collapsed: bool, save: bool = True):
-        self._set_collapsed("right", self.right, self.open_right_btn, collapsed,
+        self._set_collapsed("right", self.right, self.right_btn, collapsed,
                             SETTINGS_RIGHT, save)
 
 

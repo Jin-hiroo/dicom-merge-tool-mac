@@ -236,7 +236,8 @@ def test_header_replaces_title_info_box_and_add_button(qapp, settings):
     panel, view = _panel(settings)
     assert panel.title() == ""
     assert panel.detail.isHidden()                          # 情報欄は 2 行目とツールチップへ
-    assert not panel.add_btn.isHidden()                     # 空のときは大きな追加ボタン
+    # 追加は見出しの ＋ と読込パネルから。一覧の下の同じボタンは空のときも出さない
+    assert panel.add_btn.isHidden()
     asked = []
     panel.add_folder_requested.connect(lambda: asked.append(1))
     view.add_button.click()

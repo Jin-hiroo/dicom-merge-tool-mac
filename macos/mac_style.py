@@ -1,6 +1,6 @@
 """Mac 版の見た目の仕上げ。元コードの DARK_QSS はそのまま使い、足りない所だけ補う。
 
-Fusion スタイルにし、色の組を DARK_QSS に合わせ、スタイルシートを足す。チェックボックスなどの
+Fusion スタイルにし、無彩色の暗い色の組とスタイルシートを足す。チェックボックスなどの
 印の画像は ~/Library/Caches/head3Dv1/theme/ に描く (書けなければ印なし)。
 """
 from __future__ import annotations
@@ -21,206 +21,240 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 
 log = logging.getLogger("head3Dv1")
 
-# 色 (Fusion 360 の暗い外観に近い、青みの灰色 1 系統)
-BG = "#2b3039"            # ウィンドウとパネルの地
-HEADER = "#353b46"        # 見出しの帯
-BAR = "#23272f"           # 手順タブの列
-CARD = "#30353f"          # ポップアップメニュー
-CARD_BORDER = "#393f4a"
-BASE = "#22262d"          # 入力欄・一覧の中
-ALT_BASE = "#272b33"
-HOVER = "#343a45"
-BUTTON = "#3a404b"
-BUTTON_HOVER = "#454c58"
-BUTTON_PRESSED = "#30353f"
-BORDER = "#3f4551"
-BORDER_STRONG = "#4f5765"
-TEXT = "#dde2ea"
-TEXT_MUTED = "#a0a8b6"
-TEXT_DISABLED = "#687080"
-SELECTION = "#2f5d8a"
-ACCENT = "#3d7dbd"
-ACCENT_HOVER = "#4a8bcc"
-ACCENT_PRESSED = "#336ba3"
+# 色。画面の地・枠・ボタンはすべて無彩色にし、色はデータだけが持つ (シリーズの表示色、X / Y / Z、
+# 良い / 注意)。CT の濃淡を見る横に青みの灰色や青いボタンがあると、濃淡も色の意味も読みにくい。
+# 強調は色ではなく明るさで付ける: 主なボタンは白に近い地に黒い字、選択は一段明るい灰色
+VIEW = "#0b0b0c"          # 3D と断面の地 (画面でいちばん暗い)
+BAR = "#161617"           # 上の手順の列と下の帯
+BG = "#1e1e1f"            # 左右のパネルの地
+CARD = "#29292b"          # ポップアップメニュー・小窓
+BASE = "#2a2a2c"          # 入力欄
+HOVER = "#28282a"         # 一覧の行・切替ボタンに乗せたとき
+BUTTON = "#333335"
+BUTTON_HOVER = "#3f3f42"
+BUTTON_PRESSED = "#29292b"
+BORDER = "#323234"
+BORDER_STRONG = "#4b4b4f"
+TEXT = "#ececee"
+TEXT_MUTED = "#a4a4aa"
+TEXT_DISABLED = "#6c6c72"
+SELECTION = "#3b3b3e"
+ACCENT = "#ececee"        # 主なボタンと、入っている切替の地
+ACCENT_HOVER = "#ffffff"
+ACCENT_PRESSED = "#c9c9cd"
+ON_ACCENT = "#161617"     # ACCENT の上の字と絵
+FOCUS = "#8f8f96"
+DANGER = "#ff8f87"
 
 # 強調するボタン (元コードの公開属性名)
-PRIMARY_BUTTONS = (("merge_panel", "merge_btn"), ("merge_panel", "export_btn"),
-                   ("merge_panel", "export_dicom_btn"))
+PRIMARY_BUTTONS = (("segment_panel", "apply_btn"), ("merge_panel", "merge_btn"),
+                   ("merge_panel", "export_btn"))
 
 _MARKER = "/* head3Dv1 mac_style */"
 THEME_PROPERTY = "head3Dv1Style"          # 当てたスタイルの名前を残す QApplication のプロパティ
 
 UI_FONT_PX = 13
-HEADER_PX = 28            # 見出しの帯の高さ
-VIEW_BACKGROUND = ("#262a32", "#3b414c")   # 3D ビューの背景 (下, 上)
+VIEW_BACKGROUND = (VIEW, "#1b1b1d")        # 3D ビューの背景 (下, 上)
 # macOS 以外で使う字 (無い字は飛ばす)。macOS は英字を SF、日本語をヒラギノで描く
 FALLBACK_FAMILIES = ("Segoe UI", "Noto Sans JP", "Yu Gothic UI", "Meiryo UI")
 JAPANESE_MAC = ("Hiragino Sans", "Hiragino Kaku Gothic ProN")
 
 BASE_QSS = f"""
-QWidget {{ background:{BG}; font-size:{UI_FONT_PX}px; }}
+QWidget {{ background:{BG}; color:{TEXT}; font-size:{UI_FONT_PX}px; }}
+QMainWindow, QMenuBar {{ background:{BAR}; }}
+QMenuBar::item {{ background:transparent; padding:4px 9px; border-radius:4px; }}
+QMenuBar::item:selected {{ background:{BUTTON}; }}
 
-/* 枠は線で囲まず、上の太い枠線で描いた見出しの帯で区切る */
+/* 枠は線で囲まず、余白と見出しで区切る */
 QGroupBox {{
-    background:transparent; border:none; border-top:{HEADER_PX}px solid {HEADER};
-    border-radius:0; margin-top:0; padding:8px 10px 10px 10px; font-weight:600; }}
+    background:transparent; border:none; border-radius:0; margin-top:22px;
+    padding:8px 16px 14px 16px; font-weight:600; }}
 QGroupBox::title {{
-    subcontrol-origin:border; subcontrol-position:top left; left:10px; top:6px;
-    padding:0; color:{TEXT_MUTED}; background:transparent; }}
-QGroupBox QGroupBox {{
-    border-top:1px solid {BORDER}; margin-top:22px; padding:6px 0 0 0; }}
-QGroupBox QGroupBox::title {{ subcontrol-origin:margin; left:0; top:2px; }}
-/* 手順タブの右のパネルに入れた枠。見出しはパネルの上の帯が出す */
-QGroupBox[pane="true"] {{ border-top:none; padding:10px; }}
+    subcontrol-origin:margin; subcontrol-position:top left; left:0; top:2px;
+    padding:0; color:{TEXT}; background:transparent; }}
+QGroupBox QGroupBox {{ padding:6px 0 0 0; }}
+/* 左右のパネルに入れた枠。見出しはパネルの上に別に出す */
+QGroupBox[pane="true"] {{ margin-top:0; padding:0 16px 14px 16px; }}
 /* .QWidget は派生クラスを含まない、ただの入れ物の QWidget */
 QGroupBox QLabel, QGroupBox QCheckBox, QGroupBox QRadioButton, QGroupBox QSlider,
 QGroupBox .QWidget {{ background:transparent; }}
+QGroupBox QLabel, QGroupBox QCheckBox {{ font-weight:normal; }}
 
+/* 枠線は普段は地と同じ色。キーボードで選ばれているときだけ見える */
 QPushButton {{
-    background:{BUTTON}; border:1px solid {BORDER}; border-radius:6px;
-    padding:3px 10px; }}
-QPushButton:hover:enabled {{ background:{BUTTON_HOVER}; border-color:{BORDER_STRONG}; }}
-QPushButton:disabled {{ background:transparent; border-color:{CARD_BORDER}; color:{TEXT_DISABLED}; }}
+    background:{BUTTON}; color:{TEXT}; border:1px solid {BUTTON}; border-radius:6px;
+    padding:4px 12px; font-weight:normal; }}
+QPushButton:hover:enabled {{ background:{BUTTON_HOVER}; border-color:{BUTTON_HOVER}; }}
+QPushButton:focus:enabled {{ border-color:{FOCUS}; }}
+/* :enabled を付けて、DARK_QSS の :hover:enabled より後で同じ強さにする */
+QPushButton:pressed:enabled {{ background:{BUTTON_PRESSED}; }}
+QPushButton:disabled {{
+    background:{HOVER}; border-color:{HOVER}; color:{TEXT_DISABLED}; }}
 
-QComboBox, QSpinBox, QDoubleSpinBox {{
-    background:{BASE}; border:1px solid {BORDER}; border-radius:6px; padding:2px 6px; }}
-QListWidget {{
-    background:{BASE}; border:1px solid {BORDER}; border-radius:8px; padding:3px;
-    alternate-background-color:{ALT_BASE}; outline:0; }}
+QPushButton[primary="true"]:enabled {{
+    background:{ACCENT}; border-color:{ACCENT}; color:{ON_ACCENT}; font-weight:600; }}
+QPushButton[primary="true"]:hover:enabled {{
+    background:{ACCENT_HOVER}; border-color:{ACCENT_HOVER}; }}
+QPushButton[primary="true"]:pressed:enabled {{
+    background:{ACCENT_PRESSED}; border-color:{ACCENT_PRESSED}; }}
+QPushButton[primary="true"]:focus:enabled {{ border-color:{FOCUS}; }}
+
+QPushButton[danger="true"]:enabled {{ color:{DANGER}; }}
+QPushButton[danger="true"]:hover:enabled {{
+    background:#472a29; border-color:#472a29; color:#ffb3ad; }}
+
+/* 地の無い控えめなボタン (元に戻す・リセットなど) */
+QPushButton[quiet="true"] {{ background:transparent; border-color:transparent; padding:4px 8px; }}
+QPushButton[quiet="true"]:enabled {{ color:{TEXT_MUTED}; }}
+QPushButton[quiet="true"]:hover:enabled {{ background:{BUTTON}; color:{TEXT}; }}
+QPushButton[quiet="true"]:focus:enabled {{ border-color:{FOCUS}; }}
+
+/* いまの役割を示すボタン (押せないが、選ばれている見た目にする) */
+QPushButton[current="true"]:disabled {{
+    background:{SELECTION}; border-color:{BORDER_STRONG}; color:{TEXT}; }}
+
+QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {{
+    background:{BASE}; border:1px solid {BASE}; border-radius:6px; padding:3px 8px;
+    selection-background-color:{BORDER_STRONG}; selection-color:#ffffff; font-weight:normal; }}
+QComboBox:hover, QAbstractSpinBox:hover, QLineEdit:hover {{ border-color:{BORDER_STRONG}; }}
+QComboBox:focus, QAbstractSpinBox:focus, QLineEdit:focus {{ border-color:{FOCUS}; }}
+QComboBox:disabled, QAbstractSpinBox:disabled, QLineEdit:disabled {{
+    color:{TEXT_DISABLED}; background:{HOVER}; border-color:{HOVER}; }}
+QComboBox QAbstractItemView {{
+    background:{CARD}; border:1px solid {BORDER_STRONG}; padding:3px;
+    selection-background-color:{SELECTION}; selection-color:#ffffff; outline:0; }}
+
+QListWidget {{ background:{BG}; border:none; padding:0; outline:0; }}
 QListWidget::item {{ padding:3px 2px; }}
 QListWidget::item:hover:!selected {{ background:{HOVER}; }}
 QListWidget::item:selected {{ background:{SELECTION}; color:#ffffff; }}
 
-QLineEdit {{ background:{BASE}; border:1px solid {BORDER}; border-radius:6px; padding:3px 6px; }}
-QComboBox:hover, QAbstractSpinBox:hover, QLineEdit:hover {{ border-color:{BORDER_STRONG}; }}
-QComboBox:focus, QAbstractSpinBox:focus, QLineEdit:focus {{ border-color:{ACCENT}; }}
-QComboBox:disabled, QAbstractSpinBox:disabled, QLineEdit:disabled {{ color:{TEXT_DISABLED}; }}
-QComboBox QAbstractItemView {{
-    background:{BASE}; border:1px solid {BORDER_STRONG};
-    selection-background-color:{SELECTION}; selection-color:#ffffff; outline:0; }}
-
-/* :enabled を付けて、DARK_QSS の :hover:enabled より後で同じ強さにする */
-QPushButton:pressed:enabled {{ background:{BUTTON_PRESSED}; }}
-QPushButton[primary="true"]:enabled {{
-    background:{ACCENT}; border-color:{ACCENT_HOVER}; color:#ffffff; }}
-QPushButton[primary="true"]:hover:enabled {{ background:{ACCENT_HOVER}; }}
-QPushButton[primary="true"]:pressed:enabled {{ background:{ACCENT_PRESSED}; }}
-
-QPushButton[danger="true"] {{ color:#e88b8b; }}
-QPushButton[danger="true"]:hover:enabled {{
-    background:#3a2226; border-color:#6b3138; color:#ffb4b4; }}
-QPushButton[danger="true"]:disabled {{ color:{TEXT_DISABLED}; }}
-
-/* いまの役割を示すボタン (押せないが、選ばれている見た目にする) */
-QPushButton[current="true"]:disabled {{
-    background:#203044; border-color:{ACCENT}; color:{TEXT}; }}
-
+/* 切替 (segment: 1 つながりのボタンの左・中・右) */
 QToolButton[segment] {{
-    background:{BASE}; border:1px solid {BORDER_STRONG}; color:{TEXT_MUTED}; padding:3px 10px; }}
+    background:{BASE}; border:1px solid {BASE}; border-radius:0; color:{TEXT_MUTED};
+    padding:3px 10px; }}
 QToolButton[segment="left"] {{ border-top-left-radius:6px; border-bottom-left-radius:6px; }}
-QToolButton[segment="right"] {{
-    border-left:none; border-top-right-radius:6px; border-bottom-right-radius:6px; }}
-QToolButton[segment]:hover:!checked {{ background:{HOVER}; color:{TEXT}; }}
-QToolButton[segment]:checked {{ background:{ACCENT}; border-color:{ACCENT}; color:#ffffff; }}
+QToolButton[segment="right"] {{ border-top-right-radius:6px; border-bottom-right-radius:6px; }}
+QToolButton[segment][arrowKeys="true"] {{ padding:2px 0; }}
+QToolButton[segment]:hover:!checked {{ background:{BUTTON}; color:{TEXT}; }}
+QToolButton[segment]:checked {{
+    background:{BORDER_STRONG}; border-color:{BORDER_STRONG}; border-radius:6px; color:#ffffff; }}
+QToolButton[segment]:focus {{ border-color:{FOCUS}; }}
 
-/* タブは箱にせず、選んだものに下線を引く */
-QTabWidget::pane {{ border:1px solid {CARD_BORDER}; border-radius:8px; top:-1px; }}
+/* 位置合わせの 1 行: [−][ 値 ][＋] を 1 つの部品に見せる */
+QPushButton[nudge] {{
+    background:{BUTTON}; border:1px solid {BUTTON}; font-size:16px; padding:0 0 2px 0; }}
+QPushButton[nudge]:disabled {{ background:{HOVER}; border-color:{HOVER}; }}
+QPushButton[nudge="minus"] {{ border-top-right-radius:0; border-bottom-right-radius:0; }}
+QPushButton[nudge="plus"] {{ border-top-left-radius:0; border-bottom-left-radius:0; }}
+QDoubleSpinBox[nudge="value"] {{ border-radius:0; padding:2px 4px; font-size:14px; }}
+
+QTabWidget::pane {{ border:none; }}
+QTabWidget::tab-bar {{ left:8px; }}
+QTabBar {{ background:transparent; }}
 QTabBar::tab {{
-    background:transparent; color:{TEXT_MUTED}; border:none;
-    border-bottom:2px solid transparent; padding:6px 14px; margin-right:2px; }}
-QTabBar::tab:hover:!selected {{ color:{TEXT}; border-bottom-color:{BORDER_STRONG}; }}
-QTabBar::tab:selected {{ background:transparent; color:#ffffff; border-bottom-color:{ACCENT}; }}
+    background:transparent; color:{TEXT_MUTED}; border:none; border-radius:5px;
+    padding:4px 10px; margin:5px 2px 5px 0; }}
+QTabBar::tab:hover:!selected {{ color:{TEXT}; }}
+QTabBar::tab:selected {{ background:{BUTTON}; color:#ffffff; }}
 
-QSlider::groove:horizontal {{ height:4px; background:{BORDER_STRONG}; border-radius:2px; }}
-QSlider::sub-page:horizontal {{ background:{ACCENT}; border-radius:2px; }}
+/* 断面。画像の外側と同じ黒にして、画像の縁が見えないようにする */
+Viewer2D, Viewer2D QTabWidget, Viewer2D QStackedWidget, Viewer2D .QWidget, Viewer2D QLabel,
+Viewer2D QSlider {{ background:#000000; }}
+Viewer2D QLabel {{ color:{TEXT_MUTED}; }}
+
+QSlider::groove:horizontal {{ height:3px; background:{BORDER_STRONG}; border-radius:1px; }}
+QSlider::sub-page:horizontal {{ background:{TEXT_MUTED}; border-radius:1px; }}
 QSlider::handle:horizontal {{
-    background:#e8ecf2; width:14px; height:14px; margin:-5px 0; border-radius:7px; }}
+    background:{ACCENT}; width:14px; height:14px; margin:-6px 0; border-radius:7px; }}
 QSlider::handle:horizontal:hover {{ background:#ffffff; }}
+QSlider::handle:horizontal:focus {{ border:2px solid {FOCUS}; width:10px; height:10px; }}
 QSlider::sub-page:horizontal:disabled {{ background:{BORDER_STRONG}; }}
 QSlider::handle:horizontal:disabled {{ background:{TEXT_DISABLED}; }}
+
+QProgressBar {{ background:{BUTTON}; border:none; border-radius:2px; }}
+QProgressBar::chunk {{ background:{ACCENT}; border-radius:2px; }}
 
 QScrollBar:vertical {{ background:transparent; width:10px; margin:0; }}
 QScrollBar:horizontal {{ background:transparent; height:10px; margin:0; }}
 QScrollBar::handle {{ background:{BORDER_STRONG}; border-radius:3px; margin:2px; }}
 QScrollBar::handle:vertical {{ min-height:28px; }}
 QScrollBar::handle:horizontal {{ min-width:28px; }}
-QScrollBar::handle:hover {{ background:#5d6676; }}
+QScrollBar::handle:hover {{ background:{TEXT_DISABLED}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width:0; height:0; border:none; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background:transparent; }}
 
 QSplitter::handle {{ background:{BAR}; }}
 QSplitter::handle:hover {{ background:{BORDER_STRONG}; }}
 
-QToolTip {{ background:{BUTTON}; color:{TEXT}; border:1px solid {BORDER_STRONG}; padding:5px 7px; }}
+QToolTip {{ background:{CARD}; color:{TEXT}; border:1px solid {BORDER_STRONG}; padding:5px 7px; }}
 QMenu {{ background:{CARD}; border:1px solid {BORDER_STRONG}; padding:4px; }}
 QMenu::item {{ padding:5px 20px 5px 12px; background:transparent; border-radius:4px; }}
-QMenu::item:selected {{ background:{SELECTION}; color:#ffffff; }}
+QMenu::item:selected {{ background:{BORDER_STRONG}; color:#ffffff; }}
 QMenu::item:disabled {{ color:{TEXT_DISABLED}; }}
-QMenu::separator {{ height:1px; background:{BORDER}; margin:4px 8px; }}
+QMenu::separator {{ height:1px; background:{BORDER_STRONG}; margin:4px 8px; }}
 
-QStatusBar {{ color:{TEXT_MUTED}; }}
+QStatusBar, QStatusBar QLabel, QStatusBar .QWidget, QStatusBar ProgressBar {{
+    background:{BAR}; color:{TEXT_MUTED}; font-size:12px; }}
+QStatusBar::item {{ border:none; }}
+QStatusBar QLabel#disclaimer {{ color:{TEXT_MUTED}; padding:0 10px; }}
+QStatusBar QPushButton {{ padding:1px 10px; font-size:12px; }}
 
-/* 畳んだ「書出しの詳細設定」が空の枠だけにならないように */
-QGroupBox[collapsed="true"] {{
-    border-color:transparent; background:transparent; padding:0; margin-top:18px; }}
+/* 畳んだ「書出しの詳細設定」。チェックボックスではなく、開閉の矢印で示す */
+QGroupBox[collapsed="true"] {{ background:transparent; padding:0; margin-top:22px; }}
+QGroupBox::indicator {{ width:12px; height:12px; border:none; background:transparent; }}
 
-QCheckBox {{ spacing:6px; }}
-QCheckBox::indicator, QGroupBox::indicator {{
-    width:14px; height:14px; border:1px solid #5d6676; border-radius:4px; background:{BASE}; }}
-QCheckBox::indicator:hover, QGroupBox::indicator:hover {{ border-color:{ACCENT}; }}
-QCheckBox::indicator:checked, QGroupBox::indicator:checked {{
-    background:{ACCENT}; border-color:{ACCENT}; }}
-QCheckBox::indicator:disabled, QGroupBox::indicator:disabled {{
-    background:{BG}; border-color:{BORDER}; }}
-QCheckBox::indicator:checked:disabled, QGroupBox::indicator:checked:disabled {{
+QCheckBox {{ spacing:8px; }}
+QCheckBox::indicator {{
+    width:14px; height:14px; border:1px solid {TEXT_DISABLED}; border-radius:4px;
+    background:transparent; }}
+QCheckBox::indicator:hover, QCheckBox::indicator:focus {{ border-color:{ACCENT}; }}
+QCheckBox::indicator:checked {{ background:{ACCENT}; border-color:{ACCENT}; }}
+QCheckBox::indicator:disabled {{ border-color:{BORDER_STRONG}; }}
+QCheckBox::indicator:checked:disabled {{
     background:{BORDER_STRONG}; border-color:{BORDER_STRONG}; }}
+QCheckBox:disabled {{ color:{TEXT_DISABLED}; }}
 
 QSpinBox, QDoubleSpinBox {{ padding-right:18px; }}
+QDoubleSpinBox[nudge="value"] {{ padding-right:4px; }}
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{
-    subcontrol-origin:border; width:16px; background:{BUTTON};
-    border:none; border-left:1px solid {BORDER}; }}
-QAbstractSpinBox::up-button {{ subcontrol-position:top right; border-top-right-radius:5px; }}
-QAbstractSpinBox::down-button {{
-    subcontrol-position:bottom right; border-bottom-right-radius:5px;
-    border-top:1px solid {BORDER}; }}
+    subcontrol-origin:border; width:18px; background:transparent; border:none; }}
+QAbstractSpinBox::up-button {{ subcontrol-position:top right; }}
+QAbstractSpinBox::down-button {{ subcontrol-position:bottom right; }}
 QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{ background:{BUTTON_HOVER}; }}
-QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed {{ background:{BUTTON_PRESSED}; }}
 QComboBox::drop-down {{
-    subcontrol-origin:padding; subcontrol-position:center right; width:18px; border:none; }}
+    subcontrol-origin:padding; subcontrol-position:center right; width:22px; border:none; }}
 
-/* 手順タブの列と、パネルの見出しの帯 (workflow_steps.py) */
-#stepBar {{ background:{BAR}; border-bottom:1px solid #1c2026; }}
-#stepBar QLabel#stepArrow {{ background:transparent; color:{TEXT_DISABLED}; padding:0 2px; }}
+/* 手順の列と、左右のパネルの見出し (workflow_steps.py) */
+#stepBar, #stepBar .QWidget {{ background:{BAR}; }}
+#stepBar QLabel#stepLink {{ background:{BORDER_STRONG}; }}
 #stepBar QToolButton {{
-    background:transparent; color:{TEXT_MUTED}; border:none;
-    border-bottom:2px solid transparent; border-radius:0; padding:8px 12px 7px 10px;
-    font-weight:600; }}
+    background:transparent; color:{TEXT_MUTED}; border:1px solid transparent; border-radius:7px;
+    padding:5px 5px 5px 9px; }}
 #stepBar QToolButton:hover {{ color:{TEXT}; background:{HOVER}; }}
-#stepBar QToolButton:checked {{ color:#ffffff; background:{BG}; border-bottom-color:{ACCENT}; }}
-#stepBar QToolButton[dimmed="true"] {{ color:#5c6371; }}
+#stepBar QToolButton:checked {{ color:#ffffff; background:{BUTTON}; font-weight:600; }}
+#stepBar QToolButton:focus {{ border-color:{FOCUS}; }}
+#stepBar QToolButton[dimmed="true"] {{ color:{TEXT_DISABLED}; }}
 #stepBar QToolButton[dimmed="true"]:hover {{ background:transparent; }}
-#stepBar QToolButton#previewToggle {{ font-weight:normal; }}
-#stepBar QToolButton#previewToggle:checked {{ background:#203044; border-bottom-color:{ACCENT}; }}
-#stepBar QToolButton#paneOpen {{ padding:8px 8px 7px 8px; font-size:15px; }}
-#paneHeader {{ background:{HEADER}; }}
-#paneHeader QLabel#paneTitle {{ background:transparent; color:{TEXT_MUTED}; font-weight:600; }}
-#paneHeader QToolButton {{
-    background:transparent; color:{TEXT_MUTED}; border:none; border-radius:4px;
-    padding:0 6px 2px 6px; font-size:15px; }}
-#paneHeader QToolButton:hover {{ background:{BUTTON_HOVER}; color:#ffffff; }}
-QLabel#sectionLabel {{
-    color:{TEXT_MUTED}; font-weight:600; padding-bottom:2px; border-bottom:1px solid {BORDER}; }}
-QLabel#stepHint, QLabel#loadDetail, QLabel#roleName {{ color:{TEXT_MUTED}; }}
+#stepBar QToolButton#paneToggle {{ padding:5px; }}
+#stepBar QToolButton#paneToggle:checked {{ background:transparent; }}
+#stepBar QToolButton#paneToggle:hover {{ background:{BUTTON}; }}
+QLabel#paneTitle {{ font-size:15px; font-weight:600; }}
+QLabel#sectionLabel {{ color:{TEXT}; font-weight:600; }}
+QLabel#stepHint, QLabel#loadDetail, QLabel#roleName, QLabel#infoText {{ color:{TEXT_MUTED}; }}
 QLabel#loadTitle {{ font-weight:600; }}
+QLabel#mergeNotice {{ color:#e5c07b; }}
+QLabel#overlapValue {{ font-size:20px; font-weight:600; }}
 QLabel[unset="true"] {{ color:{TEXT_DISABLED}; }}
-QPushButton#nextStep {{ padding:4px 14px; }}
+QPushButton#nextStep {{ padding:7px 14px; }}
 """
 
 # 画像を使う部分。{名前} を画像のパスに置き換える (QSS の波括弧があるので format は使わない)
 ICON_QSS = """
-QCheckBox::indicator:checked, QGroupBox::indicator:checked { image:url("{check}"); }
-QCheckBox::indicator:checked:disabled, QGroupBox::indicator:checked:disabled {
-    image:url("{check_dim}"); }
+QCheckBox::indicator:checked { image:url("{check}"); }
+QCheckBox::indicator:checked:disabled { image:url("{check_dim}"); }
+QGroupBox::indicator:unchecked { image:url("{right}"); }
+QGroupBox::indicator:checked { image:url("{down}"); }
 QAbstractSpinBox::up-arrow { image:url("{up}"); width:8px; height:8px; }
 QAbstractSpinBox::down-arrow { image:url("{down}"); width:8px; height:8px; }
 QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off { image:url("{up_dim}"); }
@@ -231,10 +265,13 @@ QComboBox::down-arrow:disabled { image:url("{down_dim}"); }
 """
 
 # 画像の名前 -> (描くもの, 色)
-ICONS = {"check": ("check", "#ffffff"), "check_dim": ("check", TEXT_DISABLED),
-         "up": ("up", TEXT), "down": ("down", TEXT),
-         "up_dim": ("up", TEXT_DISABLED), "down_dim": ("down", TEXT_DISABLED)}
-ICON_SIZE = {"check": 14, "up": 8, "down": 8}
+ICONS = {
+    "check": ("check", ON_ACCENT), "check_dim": ("check", TEXT_DISABLED),
+    "up": ("up", TEXT_MUTED), "up_dim": ("up", TEXT_DISABLED),
+    "down": ("down", TEXT_MUTED), "down_dim": ("down", TEXT_DISABLED),
+    "right": ("right", TEXT_MUTED),
+}
+ICON_SIZE = {"check": 14, "up": 8, "down": 8, "right": 8}
 
 
 # ---------------------------------------------------------------------------
@@ -277,12 +314,14 @@ def _draw_icon(shape: str, color: str, scale: int) -> QtGui.QImage:
             painter.drawPolyline(QtGui.QPolygonF([
                 QtCore.QPointF(3.0, 6.8), QtCore.QPointF(5.4, 9.2), QtCore.QPointF(10.0, 3.8)]))
         else:
-            painter.setPen(QtCore.Qt.NoPen)
-            painter.setBrush(QtGui.QColor(color))
-            top, bottom = (2.0, 6.0) if shape == "up" else (6.0, 2.0)
-            painter.drawPolygon(QtGui.QPolygonF([
-                QtCore.QPointF(0.5, bottom), QtCore.QPointF(7.5, bottom),
-                QtCore.QPointF(4.0, top)]))
+            pen = QtGui.QPen(QtGui.QColor(color), 1.4)
+            pen.setCapStyle(QtCore.Qt.RoundCap)
+            pen.setJoinStyle(QtCore.Qt.RoundJoin)
+            painter.setPen(pen)
+            points = {"up": ((1.2, 5.4), (4.0, 2.6), (6.8, 5.4)),
+                      "down": ((1.2, 2.6), (4.0, 5.4), (6.8, 2.6)),
+                      "right": ((2.6, 1.2), (5.4, 4.0), (2.6, 6.8))}[shape]
+            painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(*pt) for pt in points]))
     size = ICON_SIZE[shape] * scale
     return paint_on(QtGui.QImage(size, size, QtGui.QImage.Format_ARGB32), scale, paint)
 
@@ -364,7 +403,7 @@ def write_icons(folder: Path) -> dict[str, str] | None:
             (folder / stamp).unlink(missing_ok=True)
             _clean_icons(folder, stamp, pngs)
             # 掃除の間に揃って見えても描き直す。別の版の印を消した後は、その版の絵が
-            # 混ざっていても印だけでは分からない (描くのは小さな絵 12 枚で一瞬)
+            # 混ざっていても印だけでは分からない (描くのは小さな絵ばかりで一瞬)
             for name, (shape, color) in ICONS.items():
                 for scale, suffix in ((1, ""), (2, "@2x")):
                     path = folder / f"{name}{suffix}.png"
@@ -391,11 +430,11 @@ def dark_palette() -> QtGui.QPalette:
     P = QtGui.QPalette
     pal = P()
     for role, color in {
-            P.Window: BG, P.WindowText: TEXT, P.Base: BASE, P.AlternateBase: ALT_BASE,
+            P.Window: BG, P.WindowText: TEXT, P.Base: BASE, P.AlternateBase: BG,
             P.Text: TEXT, P.Button: BUTTON, P.ButtonText: TEXT, P.BrightText: "#ffffff",
             P.ToolTipBase: BUTTON, P.ToolTipText: TEXT, P.Highlight: SELECTION,
-            P.HighlightedText: "#ffffff", P.Link: "#5b9bd5", P.PlaceholderText: "#6b7383",
-            P.Light: "#3a3f4b", P.Midlight: "#2e333d", P.Mid: BORDER, P.Dark: "#101216",
+            P.HighlightedText: "#ffffff", P.Link: TEXT, P.PlaceholderText: "#8a8a90",
+            P.Light: BORDER_STRONG, P.Midlight: BORDER, P.Mid: BORDER, P.Dark: VIEW,
             P.Shadow: "#000000"}.items():
         pal.setColor(role, QtGui.QColor(color))
     for role in (P.WindowText, P.Text, P.ButtonText):
@@ -486,7 +525,7 @@ def hide_collapsed_frame(window: QtWidgets.QWidget) -> bool:
 
 
 def match_view_background(viewer3d) -> bool:
-    """3D ビューの背景をパネルと同じ青みの灰色にする (ここでは描かない)。"""
+    """3D ビューの背景を断面と同じ、いちばん暗い無彩色にする (ここでは描かない)。"""
     renderer = getattr(viewer3d, "renderer", None)
     if renderer is None or not hasattr(renderer, "SetBackground2"):
         log.warning("3D ビューの背景を変えられません")

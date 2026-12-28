@@ -30,7 +30,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from scipy.spatial.transform import Rotation, Slerp
 from vtkmodules.util import numpy_support
 
-from mac_style import ACCENT, ui_font
+from mac_style import ACCENT, ON_ACCENT, ui_font
 from view_bar import (pixel_ratio, project_points, quad_polydata, textured_quad, view_menu,
                       vtk_matrix)
 from view_cube import DURATION_MS, MARGIN as CUBE_MARGIN, SIZE as CUBE_SIZE, _frame, _texture
@@ -38,8 +38,8 @@ from view_cube import DURATION_MS, MARGIN as CUBE_MARGIN, SIZE as CUBE_SIZE, _fr
 log = logging.getLogger("head3Dv1")
 
 MEASURE_COLOR = "#ffb340"      # 線と点の色 (Fixed のアイボリー、Moving のシアン、紫と見分ける)
-OUTLINE_COLOR = "#0b0d10"      # 明るいモデルの上でも見えるよう、線と点の下に敷く暗い縁
-LABEL_FILL = QtGui.QColor(26, 29, 35, 235)
+OUTLINE_COLOR = "#0c0c0d"      # 明るいモデルの上でも見えるよう、線と点の下に敷く暗い縁
+LABEL_FILL = QtGui.QColor(26, 26, 28, 235)
 LABEL_TEXT = "#ffffff"
 LABEL_PX = 12                  # 距離の札の字の大きさ (論理ピクセル)
 LINE_WIDTH = 2.0               # 線の太さ (論理ピクセル)
@@ -273,13 +273,13 @@ def button_image(kind: str, active: bool, hover: bool, px: int = 96) -> QtGui.QI
     p.setRenderHint(QtGui.QPainter.Antialiasing)
     s = px / 24.0
     if active:
-        fill, border, icon = QtGui.QColor(ACCENT), QtGui.QColor(ACCENT), "#ffffff"
+        fill, border, icon = QtGui.QColor(ACCENT), QtGui.QColor(ACCENT), ON_ACCENT
         if hover:
-            fill = fill.lighter(115)
+            fill = QtGui.QColor("#ffffff")
     else:
-        fill = QtGui.QColor(48, 53, 63, 235) if hover else QtGui.QColor(26, 29, 35, 215)
-        border = QtGui.QColor("#4a505c" if hover else "#383d48")
-        icon = "#ffffff" if hover else "#c3c9d3"
+        fill = QtGui.QColor(63, 63, 66, 240) if hover else QtGui.QColor(38, 38, 40, 225)
+        border = QtGui.QColor("#59595e" if hover else "#3e3e42")
+        icon = "#ffffff" if hover else "#d2d2d6"
     pen = QtGui.QPen(border)
     pen.setWidthF(1.2 * s)
     p.setPen(pen)

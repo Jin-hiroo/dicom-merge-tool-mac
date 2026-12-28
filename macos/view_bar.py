@@ -41,6 +41,8 @@ LAYOUTS = (                # (名前, メニューの文字, ショートカッ�
 DEFAULT_LAYOUT = LAYOUT_SPLIT
 SETTINGS_KEY = "view/layout"
 QWIDGETSIZE_MAX = (1 << 24) - 1
+SIDE_BY_SIDE = 700         # 中央の幅がこれ以上なら「3D + 断面」を左右に並べる (画像が大きく見える)
+SIDE_BY_SIDE_RATIO = 0.5
 SPLIT_RATIO = 0.6          # 3D + 断面のときの上 (3D) の割合 (元コードの 3:2)
 
 
@@ -84,11 +86,11 @@ TOOLTIPS = {
     "style": "表示スタイル (サーフェス / ワイヤーフレーム / 点)",
     "layout": "画面レイアウト (3D のみ / 3D + 断面 / 断面のみ / 4 分割)",
 }
-BAR_BG = QtGui.QColor(30, 34, 42, 238)
-BAR_BORDER = QtGui.QColor(74, 82, 98)
+BAR_BG = QtGui.QColor(38, 38, 40, 242)
+BAR_BORDER = QtGui.QColor(62, 62, 66)
 HOVER_BG = QtGui.QColor(255, 255, 255, 30)
 PRESSED_BG = QtGui.QColor(0, 0, 0, 70)
-ICON = "#c9d0db"
+ICON = "#d2d2d6"
 SEPARATOR_COLOR = QtGui.QColor(255, 255, 255, 34)
 
 
@@ -324,7 +326,7 @@ def draw_icon(p: QtGui.QPainter, name: str, box: QtCore.QRectF, color, state: di
         layout = state.get("layout", DEFAULT_LAYOUT)
         p.drawRoundedRect(QtCore.QRectF(3, 5, 18, 14), 2, 2)
         p.setPen(_pen(color, 1.3))
-        lines = {LAYOUT_SPLIT: [(3, 13.5, 21, 13.5)],
+        lines = {LAYOUT_SPLIT: [(12, 5, 12, 19)],
                  LAYOUT_SLICES: [(9, 5, 9, 19), (15, 5, 15, 19)],
                  LAYOUT_QUAD: [(12, 5, 12, 19), (3, 12, 21, 12)]}.get(layout, [])
         for x0, y0, x1, y1 in lines:
@@ -383,7 +385,7 @@ def paint_bar(states: dict, ratio: float = 1.0, hover: str | None = None,
         back = None
         if state.get("active") and enabled:
             back = QtGui.QColor(ACCENT)
-            back.setAlpha(150 if name != pressed else 200)
+            back.setAlpha(60 if name != pressed else 90)
         elif enabled and name in (pressed, hover):
             back = PRESSED_BG if name == pressed else HOVER_BG
         if back is not None:
@@ -535,12 +537,37 @@ class ViewLayouts(QtCore.QObject):
         self.layout = DEFAULT_LAYOUT
         self._initialized = False
         self._pending: str | None = None
-        self._split_ratio = SPLIT_RATIO
+        # 並べる向き -> 3D の割合
+        self._split_ratios = {QtCore.Qt.Vertical: SPLIT_RATIO,
+                              QtCore.Qt.Horizontal: SIDE_BY_SIDE_RATIO}
         self._hide_2d = False
         self._build_quad(top_layout)
         self._attach_measure()
         self._wrap_viewers()
         self._build_actions()
+        self.splitter.installEventFilter(self)
+        # 割合は、ユーザーが境目を動かしたときだけ覚える (窓の大きさや最小の幅で変わった分は覚えない)
+        self.splitter.splitterMoved.connect(self._remember_split)
+
+    # -- 左右に並べるか、上下に積むか ------------------------------------------
+    def _orientation(self) -> QtCore.Qt.Orientation:
+        """「3D + 断面」は幅があれば左右に並べる。境目で行ったり来たりしないよう少し幅を持たせる。"""
+        if self.layout != LAYOUT_SPLIT:
+            return QtCore.Qt.Vertical
+        now = self.splitter.orientation()
+        limit = SIDE_BY_SIDE - (40 if now == QtCore.Qt.Horizontal else 0)
+        return QtCore.Qt.Horizontal if self.splitter.width() >= limit else QtCore.Qt.Vertical
+
+    def eventFilter(self, obj, event):                         # noqa: N802
+        # 終了時には部品が先に消えていることがある。PyQt は例外が漏れるとプロセスを止める
+        try:
+            if obj is self.splitter and event.type() == QtCore.QEvent.Resize \
+                    and self._orientation() != self.splitter.orientation():
+                self.splitter.setOrientation(self._orientation())
+                self.splitter.setSizes(self._sizes(layout_parts(self.layout)))
+        except (AttributeError, RuntimeError):
+            pass
+        return False
 
     def _build_quad(self, top_layout: QtWidgets.QBoxLayout):
         from mac_controls import PLANE_TABS, keep_hidden
@@ -683,27 +710,28 @@ class ViewLayouts(QtCore.QObject):
             self.set_layout(saved, save=False)
 
     def _sizes(self, parts: dict) -> list[int]:
-        total = max(1, sum(self.splitter.sizes()) or self.splitter.height())
+        side = self.splitter.orientation() == QtCore.Qt.Horizontal
+        total = max(1, self.splitter.width() if side else self.splitter.height())
         sizes = [0] * self.splitter.count()
         i_top = self.splitter.indexOf(self.top)
         i_2d = self.splitter.indexOf(self.viewer2d)
         if parts["quad"]:
             sizes[i_top] = sizes[self.splitter.indexOf(self.quad_bottom)] = total // 2
         elif parts["viewer2d"]:
-            sizes[i_top] = int(total * self._split_ratio) if parts["viewer3d"] \
-                else self.top.minimumSizeHint().height()
+            sizes[i_top] = int(total * self._split_ratios[self.splitter.orientation()]) \
+                if parts["viewer3d"] else self.top.minimumSizeHint().height()
             sizes[i_2d] = total - sizes[i_top]
         else:
             sizes[i_top] = total
         return sizes
 
-    def _remember_split(self):
+    def _remember_split(self, *_):
         if self.layout != LAYOUT_SPLIT:
             return
         sizes = self.splitter.sizes()
         top, low = sizes[self.splitter.indexOf(self.top)], sizes[self.splitter.indexOf(self.viewer2d)]
         if top + low > 0 and low > 0:
-            self._split_ratio = min(0.9, max(0.1, top / (top + low)))
+            self._split_ratios[self.splitter.orientation()] = min(0.9, max(0.1, top / (top + low)))
 
     def set_layout(self, name: str, save: bool = True):
         name = normalize_layout(name)
@@ -713,7 +741,6 @@ class ViewLayouts(QtCore.QObject):
             self.changed.emit(name)
             return
         self._pending = None
-        self._remember_split()
         was, self.layout = self.layout, name
         parts = layout_parts(name)
         self._hide_2d = not parts["viewer2d"]
@@ -726,6 +753,7 @@ class ViewLayouts(QtCore.QObject):
         # 断面のみのとき、上 (モードのタブ) は伸ばさない
         self.top.setMaximumHeight(QWIDGETSIZE_MAX if parts["viewer3d"]
                                   else self.top.minimumSizeHint().height())
+        self.splitter.setOrientation(self._orientation())
         self.splitter.setSizes(self._sizes(parts))
         if self.corner is not None:
             self.corner.setVisible(name == LAYOUT_SLICES)

@@ -488,3 +488,43 @@ def test_view_menu_reaches_bar_controls_when_bar_is_hidden(qapp):
     assert bar.opacity_popover.isVisible()
     bar.opacity_popover.hide()
     window.close()
+
+
+@needs_screen
+def test_split_goes_side_by_side_when_wide_and_does_not_drift(qapp):
+    window = _window()
+    layouts = window.view_bar.layouts
+    window.show()
+    qapp.processEvents()
+    layouts.set_layout(LAYOUT_SPLIT, save=False)
+    splitter = layouts.splitter
+    qapp.processEvents()
+    # 断面を描き直しても 3D の幅を奪っていかない
+    before = splitter.sizes()
+    for _ in range(5):
+        window.viewer2d.refresh()
+        qapp.processEvents()
+    assert splitter.sizes() == before
+    # 窓の大きさが変わっただけでは、3D の割合は覚え直さない
+    assert layouts._split_ratios == {QtCore.Qt.Vertical: view_bar.SPLIT_RATIO,
+                                     QtCore.Qt.Horizontal: view_bar.SIDE_BY_SIDE_RATIO}
+    splitter.resize(view_bar.SIDE_BY_SIDE + 100, 500)
+    assert splitter.orientation() == QtCore.Qt.Horizontal
+    # 境目の少し下まではそのまま、狭くなったら上下に積む
+    splitter.resize(view_bar.SIDE_BY_SIDE - 20, 500)
+    assert splitter.orientation() == QtCore.Qt.Horizontal
+    splitter.resize(view_bar.SIDE_BY_SIDE - 60, 500)
+    assert splitter.orientation() == QtCore.Qt.Vertical
+    splitter.resize(view_bar.SIDE_BY_SIDE + 100, 500)
+    # ユーザーが動かした割合は、狭くして上下に積んでから戻しても残る
+    splitter.moveSplitter(int(splitter.width() * 0.6), 1)
+    chosen = layouts._split_ratios[QtCore.Qt.Horizontal]
+    assert chosen == pytest.approx(0.6, abs=0.02)
+    splitter.resize(view_bar.SIDE_BY_SIDE - 300, 500)
+    assert splitter.orientation() == QtCore.Qt.Vertical
+    splitter.resize(view_bar.SIDE_BY_SIDE + 100, 500)
+    assert splitter.sizes()[0] / sum(splitter.sizes()) == pytest.approx(chosen, abs=0.02)
+    assert layouts._split_ratios[QtCore.Qt.Vertical] == view_bar.SPLIT_RATIO
+    layouts.set_layout(LAYOUT_QUAD, save=False)
+    assert splitter.orientation() == QtCore.Qt.Vertical
+    window.close()

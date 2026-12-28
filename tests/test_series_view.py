@@ -197,7 +197,7 @@ def test_series_buttons_follow_selection(qapp, settings):
     assert panel.fixed_btn.icon().isNull() and panel.moving_btn.icon().isNull()
     # 札 (Fixed / Moving / 結合 / 表示中) はどれも同じ灰色
     assert set(series_view.BADGES) == {"fixed", "moving", "merged", "preview"}
-    assert series_view.BADGE_BG.name() == "#3d4350"
+    assert series_view.BADGE_BG.name() == "#4b4b4f"
     for text in series_view.BADGES.values():
         image = QtGui.QImage(120, 40, QtGui.QImage.Format_ARGB32)
         image.fill(QtCore.Qt.transparent)

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
+from mac_style import BG, BORDER_STRONG
 from series_view import (BADGES, HOVER_BG, SELECTION, TEXT, TEXT_FAINT, TEXT_MUTED, WHITE,
                          _badge, _badge_width, _draw_lines, _rounded, _small_font, entry_status,
                          font_key, wrap_text)
@@ -38,16 +39,15 @@ MAX_DEPTH = 32          # これより深い結合の連なりは根に出す (�
 MAX_VISUAL_DEPTH = 6    # 字下げはここまで (狭い一覧で名前や目がはみ出さないように)
 MAX_REMEMBERED = 500    # 畳んだ状態を覚える数の上限
 
-TEXT_GHOST = QtGui.QColor("#555c6a")
-BACKGROUND = QtGui.QColor("#15181d")     # TREE_QSS の地
-GUIDE = QtGui.QColor("#2c313b")
+TEXT_GHOST = QtGui.QColor("#7a7a80")
+BACKGROUND = QtGui.QColor(BG)     # TREE_QSS の地
+GUIDE = QtGui.QColor(BORDER_STRONG)
 
 EYE_ON, EYE_OFF, EYE_NONE = "on", "off", "none"
 
 # 一覧 (mac_style の QListWidget) と同じ枠。行の地や選択の色は BrowserDelegate が描く
 TREE_QSS = """
-QTreeWidget#seriesBrowser {
-    background:#15181d; border:1px solid #2a2e37; border-radius:8px; padding:3px; outline:0; }
+QTreeWidget#seriesBrowser { background:transparent; border:none; padding:0; outline:0; }
 QTreeWidget#seriesBrowser::item { background:transparent; }
 QTreeWidget#seriesBrowser::item:selected { background:transparent; }
 QTreeWidget#seriesBrowser::branch { background:transparent; border-image:none; image:none; }
@@ -413,7 +413,7 @@ class BrowserDelegate(QtWidgets.QStyledItemDelegate):
         if len(lay["title_lines"]) == 1:
             top += max(0, (18 - lay["title_step"]) // 2)
         _draw_lines(p, lay["title_lines"], lay["title_font"], left, top, lay["title_width"])
-        p.setPen(QtGui.QColor("#cfe0f2") if selected else TEXT_FAINT)
+        p.setPen(QtGui.QColor("#c9c9cd") if selected else TEXT_FAINT)
         _draw_lines(p, lay["status_lines"], lay["small"], left,
                     rect.top() + 5 + lay["title_height"] + 1, lay["status_width"])
 
@@ -911,7 +911,7 @@ def make_visibility(window):
 # 元コードが Moving の微調整に使う矢印キー (MainWindow._install_shortcuts)
 NAV_KEYS = frozenset((QtCore.Qt.Key_Left, QtCore.Qt.Key_Right, QtCore.Qt.Key_Up,
                       QtCore.Qt.Key_Down, QtCore.Qt.Key_PageUp, QtCore.Qt.Key_PageDown))
-# これらにフォーカスがあるときは、矢印キーをその部品自身の操作に使う
+# これらか、arrowKeys の印を付けた部品にフォーカスがあるときは、矢印キーをその部品自身の操作に使う
 NAV_WIDGETS = (QtWidgets.QAbstractItemView, QtWidgets.QLineEdit, QtWidgets.QTextEdit,
                QtWidgets.QPlainTextEdit, QtWidgets.QAbstractSpinBox)
 
@@ -951,7 +951,7 @@ class NavKeyGuard(QtCore.QObject):
             except RuntimeError:                       # 部品がもう消えていた
                 pass
         self.watched = None
-        if isinstance(new, NAV_WIDGETS):
+        if isinstance(new, NAV_WIDGETS) or (new is not None and new.property("arrowKeys")):
             new.installEventFilter(self)
             self.watched = new
 

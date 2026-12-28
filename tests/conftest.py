@@ -18,7 +18,10 @@ if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") \
         and not os.environ.get("QT_QPA_PLATFORM"):
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["HEAD3DV1_NO_RESTORE"] = "1"
-os.environ["HEAD3DV1_SETTINGS_SCOPE"] = SCOPE = "test-mac"
+# テストを何組かに分けて同時に動かすときは、組ごとに違う HEAD3DV1_TEST_PART を付ける
+# (同じ設定を使うと、終わった組が動いている組の設定を消す)
+PART = os.environ.get("HEAD3DV1_TEST_PART", "")
+os.environ["HEAD3DV1_SETTINGS_SCOPE"] = SCOPE = "test-mac" + PART
 
 import launcher  # noqa: E402
 
@@ -41,7 +44,7 @@ def qapp():
 @pytest.fixture
 def settings(qapp):
     from PyQt5 import QtCore
-    s = QtCore.QSettings("head3Dv1", "test-mac-panel")
+    s = QtCore.QSettings("head3Dv1", "test-mac-panel" + PART)
     s.clear()
     yield s
     s.clear()

@@ -203,6 +203,9 @@ def _gui_self_test():
            and window.merge_panel.merge_btn.property("primary") is True,
            "暗い配色の仕上げ (Fusion・強調ボタン) が効いている")
     _check(getattr(window, "timeline", None) is not None, "ウィンドウの下に操作の履歴の帯がある")
+    layout = getattr(window, "panel_layout", None) or {}
+    left = [name for name, done in layout.items() if not done]
+    _check(bool(layout) and not left, f"道具のパネルを組み直せた{' (残り: ' + ', '.join(left) + ')' if left else ''}")
     # メニューバーの直下のメニューだけを見る (入れ子まで findChildren で探すと、
     # 作り直したメニューの古い包みを拾って落ちることがある)
     titles = [a.text() for top in window.menuBar().actions() if top.menu() is not None

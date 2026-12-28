@@ -19,7 +19,7 @@ from pathlib import Path
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-from mac_style import (ACCENT, BORDER_STRONG, BUTTON_HOVER, CARD, CARD_BORDER, TEXT,
+from mac_style import (BAR, BORDER_STRONG, BUTTON_HOVER, SELECTION, TEXT,
                        TEXT_DISABLED, TEXT_MUTED)
 
 log = logging.getLogger("head3Dv1")
@@ -430,18 +430,18 @@ def chevron_icon(collapsed: bool, color: str = TEXT_MUTED) -> QtGui.QIcon:
 # 画面の部品
 # ---------------------------------------------------------------------------
 BAR_QSS = f"""
-QFrame#timelineBar {{ background:{CARD}; border:none; border-top:1px solid {CARD_BORDER}; }}
+QFrame#timelineBar {{ background:{BAR}; border:none; }}
 QFrame#timelineBar QWidget#timelineRow, QFrame#timelineBar QScrollArea,
 QFrame#timelineBar QScrollArea > QWidget > QWidget {{ background:transparent; border:none; }}
 QFrame#timelineBar QLabel {{ background:transparent; color:{TEXT_MUTED}; font-size:11px; }}
-QFrame#timelineBar QLabel#timelineEmpty {{ color:{TEXT_DISABLED}; }}
+QFrame#timelineBar QLabel#timelineEmpty {{ color:{TEXT_MUTED}; }}
 QFrame#timelineBar QFrame#timelineLink {{ background:{BORDER_STRONG}; border:none; }}
 QToolButton[timelineMarker="true"] {{
     background:transparent; border:1px solid transparent; border-radius:5px;
     padding:1px 6px 1px 4px; color:{TEXT}; font-size:11px; }}
 QToolButton[timelineMarker="true"]:hover {{ background:{BUTTON_HOVER}; border-color:{BORDER_STRONG}; }}
 QToolButton[timelineMarker="true"]:checked {{
-    background:#203044; border-color:{ACCENT}; color:#ffffff; }}
+    background:{SELECTION}; border-color:{SELECTION}; color:#ffffff; }}
 QToolButton[timelineMarker="true"][stale="true"] {{ color:{TEXT_DISABLED}; }}
 QToolButton[timelineNav="true"] {{
     background:transparent; border:1px solid transparent; border-radius:4px; padding:1px; }}

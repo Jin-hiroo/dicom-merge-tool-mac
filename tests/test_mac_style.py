@@ -106,7 +106,7 @@ def _fake_window():
 
 def test_mark_primary_buttons(qapp):
     window = _fake_window()
-    assert mac_style.mark_primary_buttons(window) == 3
+    assert mac_style.mark_primary_buttons(window) == 2
     assert window.merge_panel.merge_btn.property("primary") is True
     # 元コードの作りが変わってボタンが無くても落ちない
     assert mac_style.mark_primary_buttons(SimpleNamespace()) == 0

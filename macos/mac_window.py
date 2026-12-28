@@ -2,7 +2,7 @@
 
 launcher.py が ``app.main.MainWindow`` をこのクラスに替える。部品は見た目 (mac_style)、
 シリーズ一覧 (series_view, series_browser, mac_controls)、ビューキューブと XYZ 軸
-(view_cube, center_axes)、手順タブ (workflow_steps)、3D の下のバー (view_bar)、履歴の帯
+(view_cube, center_axes)、手順 (workflow_steps)、道具のパネル (panel_layout)、3D の下のバー (view_bar)、履歴の帯
 (timeline)、移動ハンドル (move_gizmo)、計測 (measure)、題名 (window_title)、アップデート
 (updater_ui)。ここにはツールバーの折り返し (バーが作れないときの代わり) と、画面に収める処理を置く。
 """
@@ -21,6 +21,7 @@ from mac_style import (apply_app_theme, hide_collapsed_frame, mark_primary_butto
                        match_view_background)
 from measure import install_measure
 from move_gizmo import install_drag_settling, install_move_gizmo
+from panel_layout import install_panel_layout
 from series_browser import install_series_browser
 from series_view import SeriesView
 from timeline import install_timeline
@@ -251,5 +252,6 @@ class MacMainWindow(MainWindow):
         if self.move_gizmo is not None:
             # 保存・復元を包むものの中でいちばん外側に置く (履歴・題名より先にドラッグを決める)
             install_drag_settling(self, self.move_gizmo)
+        self.panel_layout = install_panel_layout(self)      # 部品が全部付いた後で並べ直す
         fit_to_screen(self)
         install_update_action(self)

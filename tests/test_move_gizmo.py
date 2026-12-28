@@ -20,7 +20,8 @@ import launcher  # noqa: E402
 if "app.core.session" not in sys.modules:
     launcher.configure_paths(Path(tempfile.mkdtemp(prefix="head3Dv1-test-")))
 os.environ["HEAD3DV1_NO_RESTORE"] = "1"
-os.environ["HEAD3DV1_SETTINGS_SCOPE"] = "test-move-gizmo"
+SCOPE = "test-move-gizmo" + os.environ.get("HEAD3DV1_TEST_PART", "")
+os.environ["HEAD3DV1_SETTINGS_SCOPE"] = SCOPE
 
 from PyQt5 import QtCore, QtWidgets  # noqa: E402
 
@@ -34,7 +35,7 @@ from move_gizmo import (anchor_point, closest_param, parse_metric, perpendicular
 def qapp():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     yield app
-    QtCore.QSettings("head3Dv1", "test-move-gizmo").clear()
+    QtCore.QSettings("head3Dv1", SCOPE).clear()
 
 
 # -- 計算 ---------------------------------------------------------------------

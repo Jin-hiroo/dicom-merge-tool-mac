@@ -188,12 +188,18 @@ def test_collapse_is_remembered(window, qapp):
     steps.set_left_collapsed(True)
     steps.set_right_collapsed(True)
     assert steps.left.isHidden() and steps.right.isHidden()
-    assert not steps.open_left_btn.isHidden() and not steps.open_right_btn.isHidden()
+    # 開閉のボタンはいつも同じ場所にあり、押し込みの状態で開いているかが分かる
+    assert not steps.left_btn.isHidden() and not steps.right_btn.isHidden()
+    assert not steps.left_btn.isChecked() and not steps.right_btn.isChecked()
     st = QtCore.QSettings("head3Dv1", SCOPE)
     assert ws.settings_bool(st.value(ws.SETTINGS_LEFT))
     # 手順を選ぶと右は開く
     steps.select("segment")
-    assert not steps.right.isHidden() and steps.open_right_btn.isHidden()
+    assert not steps.right.isHidden() and steps.right_btn.isChecked()
+    steps.right_btn.click()
+    assert steps.right.isHidden()
+    steps.right_btn.click()
+    assert not steps.right.isHidden()
 
     # 次に開いたときも左は畳んだまま
     from app.ui.main_window import MainWindow

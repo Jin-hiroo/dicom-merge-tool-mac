@@ -26,7 +26,7 @@ import vtk
 from PyQt5 import QtCore, QtGui, QtWidgets
 from vtkmodules.util import numpy_support
 
-from mac_style import CARD_BORDER, TEXT_MUTED, ui_font
+from mac_style import BORDER_STRONG, TEXT_MUTED, ui_font
 from view_bar import image_to_vtk, project_points, textured_quad, view_menu, vtk_matrix
 
 log = logging.getLogger("head3Dv1")
@@ -43,7 +43,7 @@ RING_SEGMENTS = 120
 LINE_WIDTH = 2.5           # 線の太さ (論理ピクセル)
 HOVER_WIDTH = 4.5          # マウスを重ねた線の太さ
 PIVOT_RADIUS = 3.5         # 回転の中心の点の半径
-PIVOT_COLOR = "#d6dbe5"
+PIVOT_COLOR = "#ececee"
 HIT_TOLERANCE = 7          # この距離 (論理ピクセル) までならハンドルをつかめる
 BACK_ALPHA = 0.28          # 輪の奥側の濃さ
 DIM_ALPHA = 0.22           # ドラッグ中、ほかのハンドルの濃さ
@@ -335,8 +335,8 @@ def hud_image(title: str, value: str, color: str, ratio: float = 1.0) -> QtGui.Q
     p = QtGui.QPainter(img)
     p.setRenderHint(QtGui.QPainter.Antialiasing)
     p.setRenderHint(QtGui.QPainter.TextAntialiasing)
-    p.setPen(QtGui.QPen(QtGui.QColor(CARD_BORDER), max(1.0, ratio)))
-    p.setBrush(QtGui.QColor(18, 20, 24, 200))
+    p.setPen(QtGui.QPen(QtGui.QColor(BORDER_STRONG), max(1.0, ratio)))
+    p.setBrush(QtGui.QColor(38, 38, 40, 225))
     p.drawRoundedRect(QtCore.QRectF(0.5 * ratio, 0.5 * ratio, w - ratio, h - ratio),
                       5 * ratio, 5 * ratio)
     align = QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft

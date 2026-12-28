@@ -240,4 +240,5 @@ def install_document_title(window) -> DocumentTitle | None:
     except ImportError as exc:
         log.warning("元コードの設定が読めないため、題名を変えません: %s", exc)
         return None
-    return DocumentTitle(window, config.APP_NAME, getattr(session, "AUTOSAVE_DIR", None))
+    name = config.APP_NAME.replace(" \u2014 ", ": ")       # 元コードの名前の長い線
+    return DocumentTitle(window, name, getattr(session, "AUTOSAVE_DIR", None))

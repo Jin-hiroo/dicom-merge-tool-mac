@@ -23,10 +23,10 @@ MARGIN = 6                 # 3D ビューの右上の角からの余白
 HOME_SIZE = 0.2            # 家のアイコンの大きさ (領域に対する割合)
 EDGE = 0.2                 # 面の端からこの幅までは辺・角として扱う (面の一辺 = 1)
 DURATION_MS = 260
-FACE_COLOR = "#cfd4dc"
-FACE_BORDER = "#9aa1ad"
-TEXT_COLOR = "#252830"
-ICON_COLOR = "#aeb4bf"
+FACE_COLOR = "#38383b"
+FACE_BORDER = "#59595e"
+TEXT_COLOR = "#dcdce0"
+ICON_COLOR = "#a4a4aa"
 HOME = "home"
 FRONT = "前 (A)"
 # 面の字 (カメラを置く向き -> 字)。向きと左右は元コードの視点ボタンと同じ
@@ -191,7 +191,7 @@ class ViewCube:
         self.highlight.SetMapper(vtk.vtkPolyDataMapper())
         prop = self.highlight.GetProperty()
         prop.SetColor(*_rgb(ACCENT))
-        prop.SetOpacity(0.55)
+        prop.SetOpacity(0.35)
         prop.LightingOff()
         self.highlight.PickableOff()
         self.highlight.VisibilityOff()

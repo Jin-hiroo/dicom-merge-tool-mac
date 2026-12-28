@@ -16,7 +16,8 @@ from concurrent.futures import ThreadPoolExecutor, wait as wait_jobs
 import numpy as np
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-from mac_style import BASE, make_icon
+from mac_style import (BG, BORDER as BORDER_HEX, BORDER_STRONG, BUTTON, HOVER, SELECTION as SELECTED,
+                       TEXT as TEXT_HEX, TEXT_MUTED as MUTED, VIEW, make_icon)
 
 log = logging.getLogger("head3Dv1")
 
@@ -38,21 +39,21 @@ CARD_THUMB_HEIGHT = 85
 MAX_LINES = 8             # これを超える長さだけは最後の行を省略する
 
 # 色 (mac_style と同じ系統)
-TEXT = QtGui.QColor("#d6dbe5")
-TEXT_MUTED = QtGui.QColor("#8b93a3")
-TEXT_FAINT = QtGui.QColor("#6b7383")
-CARD_BG = QtGui.QColor("#1e222a")
-LIST_BG = QtGui.QColor(BASE)         # 一覧の地 (mac_style の QListWidget)
-THUMB_BG = QtGui.QColor("#0e0f12")
-HOVER_BG = QtGui.QColor("#242832")
-SELECTION = QtGui.QColor("#2f5d8a")
-SELECTION_BORDER = QtGui.QColor("#5b9bd5")
-BORDER = QtGui.QColor("#2a2d35")
+TEXT = QtGui.QColor(TEXT_HEX)
+TEXT_MUTED = QtGui.QColor(MUTED)
+TEXT_FAINT = QtGui.QColor("#8a8a90")
+CARD_BG = QtGui.QColor("#262628")
+LIST_BG = QtGui.QColor(BG)         # 一覧の地 (mac_style の QListWidget)
+THUMB_BG = QtGui.QColor(VIEW)
+HOVER_BG = QtGui.QColor(HOVER)
+SELECTION = QtGui.QColor(SELECTED)
+SELECTION_BORDER = QtGui.QColor("#8f8f96")
+BORDER = QtGui.QColor(BORDER_HEX)
 WHITE = QtGui.QColor("#ffffff")
 
 # 札はどれも同じ灰色にし、文字で見分ける (色を付けるとシリーズの表示色と紛らわしい)
-BADGE_BG = QtGui.QColor("#3d4350")
-BADGE_FG = QtGui.QColor("#e6eaf0")
+BADGE_BG = QtGui.QColor(BORDER_STRONG)
+BADGE_FG = QtGui.QColor(TEXT_HEX)
 BADGES = {"fixed": "Fixed", "moving": "Moving", "merged": "結合", "preview": "表示中"}
 
 
@@ -535,14 +536,14 @@ class SeriesDelegate(QtWidgets.QStyledItemDelegate):
 # 一覧への取り付け
 # ---------------------------------------------------------------------------
 HEADER_QSS = """
-QLabel#browserTitle { color:#9aa3b2; font-size:11px; font-weight:700; letter-spacing:1px; }
-QLabel#browserCount { color:#6b7383; font-size:11px; }
+QLabel#browserTitle { font-size:15px; font-weight:600; }
+QLabel#browserCount { color:%(MUTED)s; font-size:13px; }
 QToolButton[segment] { padding:2px 7px; }
 QToolButton#browserAdd {
     background:transparent; border:1px solid transparent; border-radius:6px; padding:2px 5px; }
-QToolButton#browserAdd:hover { background:#242832; border-color:#383d48; }
-QToolButton#browserAdd:pressed { background:#1d2028; }
-"""
+QToolButton#browserAdd:hover { background:%(BUTTON)s; }
+QToolButton#browserAdd:pressed { background:%(HOVER)s; }
+""" % {"MUTED": MUTED, "BUTTON": BUTTON, "HOVER": HOVER}
 
 
 def header_icon(shape: str) -> QtGui.QIcon:
@@ -566,8 +567,8 @@ def header_icon(shape: str) -> QtGui.QIcon:
             p.drawLine(QtCore.QPointF(7, 2.5), QtCore.QPointF(7, 11.5))
             p.drawLine(QtCore.QPointF(2.5, 7), QtCore.QPointF(11.5, 7))
     normal = QtGui.QIcon.Normal
-    states = ([("#c3cad6", normal, QtGui.QIcon.Off)] if shape == "plus" else
-              [("#9aa3b2", normal, QtGui.QIcon.Off), ("#ffffff", normal, QtGui.QIcon.On)])
+    states = ([("#d2d2d6", normal, QtGui.QIcon.Off)] if shape == "plus" else
+              [(MUTED, normal, QtGui.QIcon.Off), ("#ffffff", normal, QtGui.QIcon.On)])
     return make_icon(14, paint, states)
 
 
@@ -623,10 +624,11 @@ class SeriesView(QtCore.QObject):
         layout = panel.layout()
         layout.insertWidget(max(layout.indexOf(self.list), 0) + 1, self.tree, 1)
 
-        self.empty_hint = QtWidgets.QLabel("シリーズなし", self.tree.viewport())
+        self.empty_hint = QtWidgets.QLabel("シリーズがありません。\n＋ から DICOM フォルダを\n追加すると、ここに並びます。",
+                                           self.tree.viewport())
         self.empty_hint.setAlignment(QtCore.Qt.AlignCenter)
         self.empty_hint.setWordWrap(True)
-        self.empty_hint.setStyleSheet("color:#6b7383; background:transparent; font-size:11px;")
+        self.empty_hint.setStyleSheet(f"color:{MUTED}; background:transparent;")
         self.empty_hint.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.tree.viewport().installEventFilter(self)       # empty_hint を作った後で
 
@@ -658,7 +660,7 @@ class SeriesView(QtCore.QObject):
         box.setObjectName("browserHeader")
         box.setStyleSheet(HEADER_QSS)
         row = QtWidgets.QHBoxLayout(box)
-        row.setContentsMargins(4, 0, 0, 2)
+        row.setContentsMargins(0, 12, 0, 8)
         row.setSpacing(0)
         title = QtWidgets.QLabel("シリーズ")
         title.setObjectName("browserTitle")
@@ -815,10 +817,10 @@ class SeriesView(QtCore.QObject):
         self._show_empty_hint()
         self._update_grid()       # 名前が変わるとカードの高さも変わる
         self.count_label.setText(str(len(entries)) if entries else "")
-        # 一覧が空のときだけ大きな「追加」ボタンを出す (1 件でもあれば見出しの「+」)
+        # 追加は見出しの「+」と、読込の手順の大きなボタンから。一覧の上には重ねて出さない
         button = getattr(self.panel, "add_btn", None)
         if isinstance(button, QtWidgets.QWidget):
-            button.setVisible(not entries)
+            button.hide()
 
     def _on_tree_double_click(self, item, _column=0):
         from series_browser import ROW_ROLE

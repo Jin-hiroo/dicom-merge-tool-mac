@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from conftest import needs_screen
-from PyQt5 import QtCore, QtTest, QtWidgets
+from PyQt5 import QtCore, QtGui, QtTest, QtWidgets
 
 import panel_layout
 from panel_layout import FALLBACK_TINT, StepSegments, overlap_lines, readable_tint, tint_overlay
@@ -293,6 +293,33 @@ def test_step_size_is_reachable_from_the_keyboard(window, qapp):
     # Tab は画面の並びどおり (切替 -> X の − -> 値 -> ＋)
     minus, plus = panel.rows["tx"].findChildren(QtWidgets.QPushButton)
     assert buttons[-1].nextInFocusChain() is minus
+    window.hide()
+
+
+@needs_screen
+def test_clicking_the_step_size_leaves_the_arrow_keys_to_moving(window, qapp):
+    """Tab は macOS の既定の設定でも止まり (StrongFocus)、クリックではフォーカスを取らない。"""
+    panel = window.align_panel
+    panel.set_enabled_controls(True)
+    window.show()
+    window.viewer3d.initialize()
+    window.workflow_steps._show_step("align")
+    window.activateWindow()
+    if not QtTest.QTest.qWaitForWindowActive(window, 3000):
+        pytest.skip("ウィンドウを前に出せない")
+    group = panel.step_segments[0].group
+    button = group.checkedButton()
+    assert button.focusPolicy() == QtCore.Qt.StrongFocus
+    assert all(b.focusPolicy() == QtCore.Qt.NoFocus for b in group.buttons() if b is not button)
+    panel.reset_btn.setFocus()
+    other = next(b for b in group.buttons() if b is not button)
+    for target in (button, other, other):
+        qapp.sendEvent(target, QtGui.QEnterEvent(QtCore.QPointF(5, 5), QtCore.QPointF(5, 5),
+                                                 QtCore.QPointF(5, 5)))
+        QtTest.QTest.mouseClick(target, QtCore.Qt.LeftButton)
+        assert target.isChecked() and not target.hasFocus()
+        qapp.sendEvent(target, QtCore.QEvent(QtCore.QEvent.Leave))
+    assert other.focusPolicy() == QtCore.Qt.StrongFocus
     window.hide()
 
 

@@ -113,6 +113,7 @@ class StepSegments(QtWidgets.QWidget):
             button.setAccessibleName(f"{name} {combo.itemText(i)}")
             button.setFixedSize(36, 24)
             button.setProperty("arrowKeys", True)   # 矢印キーは Moving を動かさず、値を選ぶ
+            button.installEventFilter(self)
             self.group.addButton(button, i)
             row.addWidget(button)
         self.group.buttonToggled.connect(self.rove)
@@ -126,9 +127,25 @@ class StepSegments(QtWidgets.QWidget):
             button.setChecked(True)
 
     def rove(self, *_):
-        """Tab では選ばれている値に止まり、そこから矢印キーで選ぶ。"""
+        """Tab では選ばれている値に止まり、そこから矢印キーで選ぶ。
+
+        macOS の既定の設定では、Tab は StrongFocus の部品にしか止まらない。ただしそのままでは
+        クリックでもフォーカスが移り、矢印キーで Moving を動かせなくなるので、マウスが乗って
+        いる間は Tab だけにする。
+        """
         for button in self.group.buttons():
-            button.setFocusPolicy(QtCore.Qt.TabFocus if button.isChecked() else QtCore.Qt.NoFocus)
+            button.setFocusPolicy(QtCore.Qt.NoFocus if not button.isChecked()
+                                  else QtCore.Qt.TabFocus if button.underMouse()
+                                  else QtCore.Qt.StrongFocus)
+
+    def eventFilter(self, obj, event):                         # noqa: N802
+        # 終了時には部品が先に消えていることがある。PyQt は例外が漏れるとプロセスを止める
+        try:
+            if event.type() in (QtCore.QEvent.Enter, QtCore.QEvent.Leave):
+                self.rove()
+        except (AttributeError, RuntimeError):
+            pass
+        return False
 
 
 class OverlapReadout(QtWidgets.QWidget):
